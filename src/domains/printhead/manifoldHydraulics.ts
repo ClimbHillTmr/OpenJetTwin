@@ -14,8 +14,13 @@ import {
   resolveEncoderAndTdmTiming,
 } from '../sharedPrimitives.ts';
 import { solveScale3OpenTimeLatency } from './orificeLatency.ts';
+import { resolveMeniscusCapillaryGate } from './cavityAcoustics.ts';
 
 export { deterministicHash };
+
+export interface Scale2ManifoldOptions {
+  effectiveViscosityMpaS?: number;
+}
 
 const PHASE_LABELS: readonly PhaseLabel[] = ['A', 'B', 'C', 'D'];
 
@@ -64,7 +69,8 @@ export function solveScale2ManifoldAndCrosstalk(
   swathPlan?: Pick<
     import('../../contracts/index.ts').SwathPlanSpec,
     'perNozzleDutyOverride' | 'perNozzleRepDpdOverride'
-  >
+  >,
+  options?: Scale2ManifoldOptions
 ): Scale2ManifoldResult {
   const scale3 = scale3Input ?? solveScale3OpenTimeLatency(preset, controls);
 
@@ -142,27 +148,39 @@ export function solveScale2ManifoldAndCrosstalk(
   const dieEnd = Math.ceil(nNozzles * (1.0 - outerMarginFrac));
   const reqConcurrency = clamp(controls.activeConcurrencyPct / 100, 0.01, 1.0);
   const activeMask = new Uint8Array(nNozzles);
+  const patternEnabledMask = new Uint8Array(nNozzles);
   const nozzleDpd = new Uint8Array(nNozzles);
   const nozzleDutyWeight = new Float64Array(nNozzles);
   let activeNozzleCount = 0;
   let dutySum = 0;
 
+  const airIngested = scale1.meniscusState === 'air_ingestion';
   const bmpDuty = swathPlan?.perNozzleDutyOverride;
   const bmpRepDpd = swathPlan?.perNozzleRepDpdOverride;
+
+  const computeSyntheticDpd = (k: number): number => {
+    const nearKeepoutBorder =
+      Math.min(Math.abs(k - dieStart), Math.abs(k - dieEnd)) <= 14;
+    return controls.strategy === 'fine_multipass'
+      ? 1
+      : controls.strategy === 'fast_singlepass'
+        ? Math.max(3, controls.dpd)
+        : controls.strategy === 'hybrid_edge_lock'
+          ? nearKeepoutBorder
+            ? 1
+            : Math.max(3, controls.dpd)
+          : controls.dpd;
+  };
 
   if (bmpDuty && bmpDuty.length === nNozzles) {
     for (let k = 0; k < nNozzles; k += 1) {
       const row = k % rows;
-      const inRowIndex = Math.floor(k / rows);
-      const phase = inRowIndex % phases;
       if (singleRowMode && row !== 0) continue;
-      if (controls.phaseIsolatedFiring && (phases >= 2 ? phase !== 0 : inRowIndex % 2 !== 0)) {
-        continue;
-      }
-      if (faultTypes[k] === 'dead') continue;
+      if (faultTypes[k] === 'dead' || airIngested) continue;
 
       const d = clamp(bmpDuty[k], 0, 1);
       if (d >= 0.015) {
+        patternEnabledMask[k] = 1;
         activeMask[k] = 1;
         activeNozzleCount += 1;
         nozzleDutyWeight[k] = d;
@@ -171,17 +189,19 @@ export function solveScale2ManifoldAndCrosstalk(
       }
     }
   } else {
+    for (let k = 0; k < nNozzles; k += 1) {
+      const row = k % rows;
+      if (singleRowMode && row !== 0) continue;
+      if (faultTypes[k] === 'dead' || airIngested) continue;
+      patternEnabledMask[k] = 1;
+      nozzleDpd[k] = computeSyntheticDpd(k);
+    }
+
     let dutyAcc = 0.5 * reqConcurrency;
     for (let k = dieStart; k <= Math.min(nNozzles - 1, dieEnd); k += 1) {
       const row = k % rows;
-      const inRowIndex = Math.floor(k / rows);
-      const phase = inRowIndex % phases;
-
       if (singleRowMode && row !== 0) continue;
-      if (controls.phaseIsolatedFiring && (phases >= 2 ? phase !== 0 : inRowIndex % 2 !== 0)) {
-        continue;
-      }
-      if (faultTypes[k] === 'dead') continue;
+      if (faultTypes[k] === 'dead' || airIngested) continue;
 
       dutyAcc += reqConcurrency;
       if (reqConcurrency >= 1.0 || dutyAcc >= 1.0 - 1e-9) {
@@ -190,19 +210,6 @@ export function solveScale2ManifoldAndCrosstalk(
         nozzleDutyWeight[k] = 1.0;
         dutySum += 1.0;
         dutyAcc -= 1.0;
-
-        const nearKeepoutBorder =
-          Math.min(Math.abs(k - dieStart), Math.abs(k - dieEnd)) <= 14;
-        nozzleDpd[k] =
-          controls.strategy === 'fine_multipass'
-            ? 1
-            : controls.strategy === 'fast_singlepass'
-              ? Math.max(3, controls.dpd)
-              : controls.strategy === 'hybrid_edge_lock'
-                ? nearKeepoutBorder
-                  ? 1
-                  : Math.max(3, controls.dpd)
-                : controls.dpd;
       }
     }
   }
@@ -240,7 +247,8 @@ export function solveScale2ManifoldAndCrosstalk(
       0,
       25.0
     );
-    thermalVolumeGainFactor = clamp(1.0 + 0.055 * thermalDeltaTC, 1.0, 1.85);
+    // De-duplicated PZT dielectric compliance shift (Arrhenius viscosity reduction α_T = 0.035 °C⁻¹ runs in two-pass loop)
+    thermalVolumeGainFactor = clamp(1.0 + 0.03 * thermalDeltaTC, 1.0, 1.85);
   }
 
   const flowWeights = new Float64Array(nNozzles);
@@ -264,8 +272,14 @@ export function solveScale2ManifoldAndCrosstalk(
         ? 1.35
         : 1.0;
 
+  const effectiveViscosityMpaS = Math.max(
+    0.1,
+    options?.effectiveViscosityMpaS ??
+      scale1.effectiveViscosityMpaS ??
+      controls.viscosityMpaS
+  );
   const viscScale = clamp(
-    controls.viscosityMpaS / Math.max(0.5, preset.fluid.viscosity_mpa_s),
+    effectiveViscosityMpaS / Math.max(0.5, preset.fluid.viscosity_mpa_s),
     0.35,
     3.0
   );
@@ -287,9 +301,11 @@ export function solveScale2ManifoldAndCrosstalk(
   const supplyPressureMbar = rawSupplyMbar + downwardShift;
   const returnPressureMbar = rawReturnMbar + downwardShift;
 
-  const orificeDiameterM = Math.max(1e-6, 2 * preset.geometry.nozzle_radius_um * 1e-6);
-  const gammaNM = Math.max(1e-3, controls.surfaceTensionMnM * 1e-3);
-  const capillaryCeilingMbar = (4 * gammaNM) / orificeDiameterM / 100;
+  const { capillaryCeilingMbar } = resolveMeniscusCapillaryGate(
+    preset.geometry.nozzle_radius_um,
+    controls.surfaceTensionMnM,
+    controls.meniscusPressureMbar
+  );
 
   const chiWall = preset.acoustics.shared_wall_coupling;
   const baseRefNeighbors = preset.acoustics.baseline_crosstalk_reference ?? 0;
@@ -306,11 +322,18 @@ export function solveScale2ManifoldAndCrosstalk(
   let misfireNozzleCount = 0;
   let maxLocalMeniscusLoadMbar = 0;
 
+  const sameSlotStep = rows * phases;
+  const dampingTauUs = Math.max(0.1, preset.acoustics.damping_tau_us);
+  const crossPhaseAtten = controls.phaseIsolatedFiring
+    ? Math.exp(-phaseSlotDurationUs / dampingTauUs)
+    : 1.0;
+
   for (let k = 0; k < nNozzles; k += 1) {
     const row = k % rows;
     const inRowIndex = Math.floor(k / rows);
     const phase = inRowIndex % phases;
     const isActive = activeMask[k] === 1;
+    const isEnabledForPattern = patternEnabledMask[k] === 1;
     const faultType = faultTypes[k];
 
     const sNorm = k / Math.max(1, nNozzles - 1);
@@ -346,29 +369,46 @@ export function solveScale2ManifoldAndCrosstalk(
       maxLocalMeniscusLoadMbar = localMeniscusLoad;
     }
 
-    let leftSameSlot = 0;
-    let rightSameSlot = 0;
-    if (!controls.phaseIsolatedFiring && phases > 1 && isActive) {
-      if (k >= rows && activeMask[k - rows] === 1) leftSameSlot = 1;
-      if (k + rows < nNozzles && activeMask[k + rows] === 1) rightSameSlot = 1;
-      if (leftSameSlot > 0 || rightSameSlot > 0) crosstalkViolationCount += 1;
+    const leftSameSlot =
+      isActive && k >= sameSlotStep && activeMask[k - sameSlotStep] === 1 ? 1 : 0;
+    const rightSameSlot =
+      isActive && k + sameSlotStep < nNozzles && activeMask[k + sameSlotStep] === 1 ? 1 : 0;
+    const sameSlotNeighborCount = leftSameSlot + rightSameSlot;
+
+    const leftAdjWall =
+      isActive && phases > 1 && k >= rows && activeMask[k - rows] === 1 ? 1 : 0;
+    const rightAdjWall =
+      isActive && phases > 1 && k + rows < nNozzles && activeMask[k + rows] === 1 ? 1 : 0;
+    const adjacentCrossPhaseCount = leftAdjWall + rightAdjWall;
+
+    if (!controls.phaseIsolatedFiring && phases > 1 && isActive && adjacentCrossPhaseCount > 0) {
+      crosstalkViolationCount += 1;
     }
 
-    const neighborExcess = Math.max(0, leftSameSlot + rightSameSlot - baseRefNeighbors);
-    const wallEff = isActive
-      ? clamp(1.0 - chiWall * 0.18 * neighborExcess, 0.85, 1.0)
-      : 1.0;
+    const effectiveNeighborLoad =
+      phases > 1
+        ? adjacentCrossPhaseCount * crossPhaseAtten +
+          (controls.phaseIsolatedFiring ? 0.12 * sameSlotNeighborCount : 0)
+        : sameSlotNeighborCount;
+    const neighborExcess = Math.max(0, effectiveNeighborLoad - baseRefNeighbors);
+    const wallEff =
+      isActive || isEnabledForPattern
+        ? clamp(1.0 - chiWall * 0.18 * neighborExcess, 0.85, 1.0)
+        : 1.0;
 
     const phaseSign = phase === 0 ? -0.45 : phase === 1 ? 0.55 : -0.15;
     const wallDeflectionDeg =
       (!controls.phaseIsolatedFiring && phases > 1 && isActive
-        ? (rightSameSlot - leftSameSlot + phaseSign * (leftSameSlot + rightSameSlot) * 0.5) *
+        ? (rightAdjWall - leftAdjWall + phaseSign * adjacentCrossPhaseCount * 0.5) *
           (chiWall * 6.2)
         : 0) + faultDeflectionDeg[k];
 
-    const thermalGainFactor = isActive ? thermalVolumeGainFactor : 1.0;
+    const thermalGainFactor =
+      isActive || isEnabledForPattern ? thermalVolumeGainFactor : 1.0;
     const isMisfire =
-      faultType === 'dead' || !scale1.isJetting || (isActive && globalLatencyMisfire);
+      faultType === 'dead' ||
+      !scale1.isJetting ||
+      ((isActive || isEnabledForPattern) && globalLatencyMisfire);
     if (isActive && isMisfire) misfireNozzleCount += 1;
 
     const latencyVelocityFactor = isMisfire ? 0 : scale3.firstDropVelocityRatio;
@@ -389,9 +429,12 @@ export function solveScale2ManifoldAndCrosstalk(
     const rawVel =
       dpdVal > 0 ? (dpdVelLookup.get(dpdVal) ?? scale1.initialVelocityMS) : 0;
 
-    const effectiveVolumePl = isActive && !isMisfire ? rawVol * channelVolumeFactor : 0;
+    const effectiveVolumePl =
+      (isActive || isEnabledForPattern) && !isMisfire ? rawVol * channelVolumeFactor : 0;
     const effectiveVelocityMS =
-      isActive && !isMisfire ? rawVel * steadyVelocityFactor * latencyVelocityFactor : 0;
+      (isActive || isEnabledForPattern) && !isMisfire
+        ? rawVel * steadyVelocityFactor * latencyVelocityFactor
+        : 0;
 
     if (isActive && !isMisfire && rawVol > 0) {
       totalFlowRateNlS += effectiveVolumePl * fireFreqHz * 1e-6;
@@ -411,6 +454,9 @@ export function solveScale2ManifoldAndCrosstalk(
       phaseLabel: PHASE_LABELS[phase] ?? 'A',
       phaseFireDelayUs: phase * phaseSlotDurationUs,
       active: isActive,
+      isEnabledForPattern,
+      sameSlotNeighborCount,
+      adjacentCrossPhaseCount,
       dpd: dpdVal,
       faultType,
       manifoldPressureDropMbar,
@@ -438,6 +484,7 @@ export function solveScale2ManifoldAndCrosstalk(
     Math.abs(controls.meniscusPressureMbar) + peakPressureDropMbar <=
     capillaryCeilingMbar * 0.85;
   const isMeniscusStable =
+    controls.meniscusPressureMbar <= 0 &&
     cavitationOk &&
     nominalBreakthroughOk &&
     maxLocalMeniscusLoadMbar <= capillaryCeilingMbar;

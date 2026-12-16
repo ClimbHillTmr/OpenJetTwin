@@ -1,4 +1,5 @@
 import type { Scale1AcousticsResult } from '../../contracts';
+import { computeDerbyMaxWeber } from '../../domains';
 import type { getCanvasPalette } from '../../utils/themeAndI18n';
 
 type CanvasPalette = ReturnType<typeof getCanvasPalette>;
@@ -84,15 +85,17 @@ export function renderDerbyEnvelopeCanvas({
   ctx.strokeRect(padL, padT, pw, ph);
 
   const polyPts: [number, number][] = [];
+  const maxDerbyWeAtZ14 = computeDerbyMaxWeber(14.0);
+  const visualWeCap = 105;
   for (let re = 2.0; re <= 28.0; re += 1.5) polyPts.push([re, 4.0]);
-  for (let we = 4.0; we <= 48.0; we += 3.0) {
+  for (let we = 4.0; we <= maxDerbyWeAtZ14; we += 3.0) {
     polyPts.push([Math.min(115, 14.0 * Math.sqrt(we)), we]);
   }
   for (let z = 14.0; z >= 1.0; z -= 1.0) {
-    const weCap = Math.min(62, Math.pow(22 / Math.pow(z, 0.32), 2) * 0.26);
+    const weCap = Math.min(visualWeCap, computeDerbyMaxWeber(z));
     polyPts.push([z * Math.sqrt(weCap), weCap]);
   }
-  for (let we = 45.0; we >= 4.0; we -= 4.0) {
+  for (let we = Math.min(visualWeCap, computeDerbyMaxWeber(1.0)); we >= 4.0; we -= 5.0) {
     polyPts.push([1.0 * Math.sqrt(we), we]);
   }
 

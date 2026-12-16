@@ -47,6 +47,8 @@ import {
 } from './planner/index.ts';
 import {
   computeAcousticCoupling,
+  computeDerbyMaxWeber,
+  resolveMeniscusCapillaryGate,
   solveScale1Acoustics,
   solveScale2ManifoldAndCrosstalk,
   solveScale3OpenTimeLatency,
@@ -88,6 +90,7 @@ export {
   compileBmpSwathPassPlan,
   compileSwathPassPlan,
   computeAcousticCoupling,
+  computeDerbyMaxWeber,
   computeSphericalCapFootprintUm,
   computeSphericalCapWetRadiusUm,
   deterministicHash,
@@ -137,14 +140,46 @@ export function solveCoupledTwin(
     substrate
   );
 
-  const scale1 = solveScale1Acoustics(preset, controls);
   const scale3 = solveScale3OpenTimeLatency(preset, controls);
+
+  // Young-Laplace capillary gate evaluated before Scale 1 acoustics
+  const { capillaryCeilingMbar, meniscusState } = resolveMeniscusCapillaryGate(
+    preset.geometry.nozzle_radius_um,
+    controls.surfaceTensionMnM,
+    controls.meniscusPressureMbar
+  );
+
+  // Deterministic 2-pass Picard thermal-viscosity coupling (Arrhenius alpha_T = 0.035 C^-1)
+  const scale1Pass1 = solveScale1Acoustics(preset, controls, {
+    effectiveViscosityMpaS: controls.viscosityMpaS,
+    meniscusState,
+    capillaryCeilingMbar,
+  });
+  const scale2Pass1 = solveScale2ManifoldAndCrosstalk(
+    preset,
+    controls,
+    scale1Pass1,
+    scale3,
+    swathPlan,
+    { effectiveViscosityMpaS: controls.viscosityMpaS }
+  );
+
+  const muEff = Math.max(
+    0.2,
+    controls.viscosityMpaS * Math.exp(-0.035 * scale2Pass1.thermalDeltaTC)
+  );
+  const scale1 = solveScale1Acoustics(preset, controls, {
+    effectiveViscosityMpaS: muEff,
+    meniscusState,
+    capillaryCeilingMbar,
+  });
   const scale2 = solveScale2ManifoldAndCrosstalk(
     preset,
     controls,
     scale1,
     scale3,
-    swathPlan
+    swathPlan,
+    { effectiveViscosityMpaS: muEff }
   );
 
   const stageWindow = solveStageMotionWindow(

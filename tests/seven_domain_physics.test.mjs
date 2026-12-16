@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeDerbyMaxWeber,
   evaluateSubstrateDropletWetting,
   getSubstratePresetById,
   solveCoupledTwin,
@@ -247,7 +248,8 @@ test('Domain 05B (Manifold): De-biased hydraulic droop vs dense PZT self-heating
     buildControls(unbrakedThermal, { driveVoltageV: 22.0, activeConcurrencyPct: 95 })
   );
   const ratioThermal = meanActiveVol(denseThermal) / meanActiveVol(sparseThermal);
-  assert.ok(ratioThermal > 1.1 && ratioThermal < 1.35);
+  // Coupled two-pass thermal model: Arrhenius viscosity reduction (α_T = 0.035 °C⁻¹) + de-duplicated PZT permittivity gain (0.03 * ΔT)
+  assert.ok(ratioThermal > 1.06 && ratioThermal < 1.28);
   assert.ok(denseThermal.scale2.thermalDeltaTC > 4.0);
 });
 
@@ -317,4 +319,136 @@ test('Domain 01 (Independent Substrate) & Domain 06 (Ballistics): Wetting, dry-f
   );
   assert.equal(snap.substrate.presetId, 'low_angle_coated_glass');
   assert.equal(snap.scale4.interRowCoalescenceRisk, true);
+});
+
+test('Pillar 1 (Thermal-Viscosity Loop): Two-pass Arrhenius thermal feedback lowers effective viscosity and raises Z', () => {
+  const coldPreset = buildShearReferencePreset({
+    acoustics: {
+      tail_braking_factor: 0,
+      subthreshold_agitation_gain: 0.4,
+      thermal_self_heating_gain: 0,
+    },
+  });
+  const hotPreset = buildShearReferencePreset({
+    acoustics: {
+      tail_braking_factor: 0,
+      subthreshold_agitation_gain: 0.4,
+      thermal_self_heating_gain: 0.4,
+    },
+  });
+
+  const snapCold = solveCoupledTwin(
+    coldPreset,
+    buildControls(coldPreset, { activeConcurrencyPct: 90 })
+  );
+  const snapHot = solveCoupledTwin(
+    hotPreset,
+    buildControls(hotPreset, { activeConcurrencyPct: 90 })
+  );
+
+  assert.equal(snapCold.scale2.thermalDeltaTC, 0);
+  assert.ok(snapHot.scale2.thermalDeltaTC > 3.0);
+  assert.ok(
+    snapHot.scale1.effectiveViscosityMpaS < snapCold.scale1.effectiveViscosityMpaS
+  );
+  const expectedMuEff =
+    hotPreset.fluid.viscosity_mpa_s * Math.exp(-0.035 * snapHot.scale2.thermalDeltaTC);
+  const relErr =
+    Math.abs(snapHot.scale1.effectiveViscosityMpaS - expectedMuEff) / expectedMuEff;
+  assert.ok(relErr <= 0.02, `Expected Arrhenius viscosity within 2%, got ${(relErr * 100).toFixed(3)}%`);
+  assert.ok(snapHot.scale1.zNumber > snapCold.scale1.zNumber);
+});
+
+test('Pillar 1 (Surface Tension & Strobe Kinematics): Capillary restoration lowers velocity and strobe milestones stay ordered', () => {
+  const presetRef = buildShearReferencePreset();
+  const nom = solveScale1Acoustics(presetRef, buildControls(presetRef));
+  assert.ok(Math.abs(nom.baseDropVolumePl - presetRef.waveform.nominal_base_drop_pl) < 1e-3);
+  assert.ok(Math.abs(nom.initialVelocityMS - presetRef.waveform.nominal_base_velocity_m_s) < 1e-3);
+
+  const lowGamma = solveScale1Acoustics(
+    presetRef,
+    buildControls(presetRef, { surfaceTensionMnM: 25 })
+  );
+  const highGamma = solveScale1Acoustics(
+    presetRef,
+    buildControls(presetRef, { surfaceTensionMnM: 45 })
+  );
+  assert.ok(lowGamma.initialVelocityMS > highGamma.initialVelocityMS);
+
+  for (const dpd of [1, 3, 6]) {
+    const res = solveScale1Acoustics(presetRef, buildControls(presetRef, { dpd }));
+    assert.ok(res.strobeKinematics, 'strobeKinematics should be defined');
+    assert.ok(res.strobeKinematics.pinchOffUs > res.strobeKinematics.meniscusRetractUs);
+    assert.ok(res.strobeKinematics.coalesceUs > res.strobeKinematics.pinchOffUs);
+    assert.ok(Number.isFinite(res.strobeKinematics.satellitePinchUs));
+    for (const entry of res.dpdLadder) {
+      assert.equal(typeof entry.satShare, 'number');
+      assert.ok(entry.satShare >= 0 && entry.satShare <= 0.3);
+    }
+  }
+});
+
+test('Pillar 1 (Active Meniscus Gates): Air ingestion halts jetting & dots; positive pressure triggers flooding swell + jitter', () => {
+  const snapStable = solveCoupledTwin(
+    generic400Preset,
+    buildControls(generic400Preset)
+  );
+  const snapAir = solveCoupledTwin(
+    generic400Preset,
+    buildControls(generic400Preset, { meniscusPressureMbar: -85 })
+  );
+  assert.equal(snapAir.scale1.meniscusState, 'air_ingestion');
+  assert.equal(snapAir.scale1.isJetting, false);
+  assert.equal(snapAir.scale1.baseDropVolumePl, 0);
+  assert.equal(snapAir.scale1.mainDropVolumePl, 0);
+  assert.equal(snapAir.scale1.initialVelocityMS, 0);
+  assert.equal(snapAir.scale4.dots.length, 0);
+  assert.equal(snapAir.scale2.isMeniscusStable, false);
+
+  const snapFlood = solveCoupledTwin(
+    generic400Preset,
+    buildControls(generic400Preset, { meniscusPressureMbar: 5 })
+  );
+  assert.equal(snapFlood.scale1.meniscusState, 'flooding');
+  assert.ok(snapFlood.scale1.meniscusSagRatio > 0);
+  assert.equal(snapFlood.scale2.isMeniscusStable, false);
+  assert.ok(snapFlood.scale1.baseDropVolumePl > snapStable.scale1.baseDropVolumePl * 1.12);
+  assert.ok(snapFlood.scale1.thresholdJitterCvPct >= snapStable.scale1.thresholdJitterCvPct + 4.4);
+});
+
+test('Pillar 1 (Derby SSOT & Phase-Aware Crosstalk): computeDerbyMaxWeber matches cavityAcoustics and TDM isolation preserves A/B/C phases', () => {
+  assert.equal(typeof computeDerbyMaxWeber, 'function');
+  for (const z of [1.5, 5.5, 10.0, 14.0]) {
+    const expected = Math.pow(22 / Math.pow(Math.max(0.5, z), 0.32), 2) * 0.52;
+    assert.ok(Math.abs(computeDerbyMaxWeber(z) - expected) < 1e-9);
+  }
+
+  const snapIso = solveCoupledTwin(
+    generic400Preset,
+    buildControls(generic400Preset, {
+      phaseIsolatedFiring: true,
+      activeConcurrencyPct: 40,
+    })
+  );
+  const printable = snapIso.scale2.nozzles.filter(
+    (n) => n.isEnabledForPattern && n.faultType !== 'dead'
+  );
+  assert.equal(printable.length, generic400Preset.geometry.nozzle_count);
+  assert.equal(printable.filter((n) => n.phaseLabel === 'A').length > 150, true);
+  assert.equal(printable.filter((n) => n.phaseLabel === 'B').length > 150, true);
+  assert.equal(printable.filter((n) => n.phaseLabel === 'C').length > 150, true);
+  assert.equal(snapIso.scale2.crosstalkViolationCount, 0);
+
+  const centerNoz = snapIso.scale2.nozzles[256];
+  assert.equal(typeof centerNoz.sameSlotNeighborCount, 'number');
+  assert.equal(typeof centerNoz.adjacentCrossPhaseCount, 'number');
+
+  const snapUniso = solveCoupledTwin(
+    generic400Preset,
+    buildControls(generic400Preset, {
+      phaseIsolatedFiring: false,
+      activeConcurrencyPct: 85,
+    })
+  );
+  assert.ok(snapUniso.scale2.crosstalkViolationCount > 0);
 });

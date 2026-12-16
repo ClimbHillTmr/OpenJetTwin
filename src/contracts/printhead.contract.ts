@@ -96,6 +96,9 @@ export interface Scale1AcousticsResult {
   acousticTransitNs: number;
   viscousDampingZeta: number;
   resonanceEfficiency: number;
+  effectiveViscosityMpaS: number;
+  meniscusState: 'stable' | 'flooding' | 'air_ingestion';
+  meniscusSagRatio: number;
   baseDropVolumePl: number;
   idealCoalescedVolumePl: number;
   nonlinearGainRatio: number;
@@ -121,12 +124,20 @@ export interface Scale1AcousticsResult {
   thresholdJitterCvPct: number;
   /** Active tail-braking factor applied [0 .. 1] */
   tailBrakingFactor: number;
+  /** Solver-derived stroboscopic breakup milestones [us] */
+  strobeKinematics: {
+    meniscusRetractUs: number;
+    pinchOffUs: number;
+    coalesceUs: number;
+    satellitePinchUs: number;
+  };
   /** Volume & velocity ladder across dpd = 1..6 for multi-pulse grayscale comparison */
   dpdLadder: {
     dpd: number;
     volumePl: number;
     velocityMS: number;
     hasSatellite: boolean;
+    satShare: number;
     weber: number;
     reynolds: number;
   }[];
@@ -147,7 +158,12 @@ export interface NozzleChannelState {
   phase: number; // 0: A, 1: B, 2: C, 3: D
   phaseLabel: PhaseLabel;
   phaseFireDelayUs: number;
+  /** Background hydraulic load mask (driven by activeConcurrencyPct / BMP duty) */
   active: boolean;
+  /** True when nozzle is printable in the compiled pattern (distinct from background hydraulic load) */
+  isEnabledForPattern: boolean;
+  sameSlotNeighborCount: number;
+  adjacentCrossPhaseCount: number;
   dpd: number;
   faultType: 'healthy' | 'weak' | 'dead';
   manifoldPressureDropMbar: number;

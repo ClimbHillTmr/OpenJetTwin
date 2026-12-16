@@ -20,7 +20,53 @@ export type CavityAcousticsControlInput = Pick<
   | 'meniscusPressureMbar'
 >;
 
+export type MeniscusState = Scale1AcousticsResult['meniscusState'];
+
+export interface Scale1AcousticsOptions {
+  effectiveViscosityMpaS?: number;
+  meniscusState?: MeniscusState;
+  capillaryCeilingMbar?: number;
+}
+
 const DPD_LADDER_LEVELS: readonly DpdLevel[] = [1, 2, 3, 4, 5, 6];
+
+/**
+ * Single Source of Truth (SSOT) for the Derby (Re, We, Z) satellite/splashing boundary
+ * evaluated strictly on nozzle orifice diameter D = 2 * R_noz.
+ */
+export function computeDerbyMaxWeber(zNumber: number): number {
+  const safeZ = Math.max(0.5, zNumber);
+  return Math.pow(Math.max(4.5, 22 / Math.pow(safeZ, 0.32)), 2) * 0.52;
+}
+
+/**
+ * Young-Laplace orifice capillary breakthrough ceiling [mbar] and active meniscus state.
+ */
+export function resolveMeniscusCapillaryGate(
+  nozzleRadiusUm: number,
+  surfaceTensionMnM: number,
+  meniscusPressureMbar: number
+): {
+  capillaryCeilingMbar: number;
+  meniscusState: MeniscusState;
+  meniscusSagRatio: number;
+} {
+  const orificeDiameterM = Math.max(1e-6, 2 * nozzleRadiusUm * 1e-6);
+  const gammaNM = Math.max(1e-3, surfaceTensionMnM * 1e-3);
+  const capillaryCeilingMbar = ((4 * gammaNM) / orificeDiameterM) * 1e-2;
+  const meniscusState: MeniscusState =
+    meniscusPressureMbar > 0
+      ? 'flooding'
+      : Math.abs(meniscusPressureMbar) > capillaryCeilingMbar
+        ? 'air_ingestion'
+        : 'stable';
+  const meniscusSagRatio = clamp(
+    meniscusPressureMbar / Math.max(1, capillaryCeilingMbar),
+    -1.2,
+    1.2
+  );
+  return { capillaryCeilingMbar, meniscusState, meniscusSagRatio };
+}
 
 /**
  * 1D cavity acoustic half-wave resonance coupling factor eta_ac(t_p, t_ac, zeta).
@@ -43,7 +89,8 @@ export function computeAcousticCoupling(
  */
 export function solveScale1Acoustics(
   preset: PrintheadPreset,
-  controls: CavityAcousticsControlInput
+  controls: CavityAcousticsControlInput,
+  options?: Scale1AcousticsOptions
 ): Scale1AcousticsResult {
   const cEff = preset.acoustics.effective_sound_speed_m_s;
   const lCavMm = preset.acoustics.cavity_length_mm;
@@ -55,9 +102,28 @@ export function solveScale1Acoustics(
   const lNozM =
     (preset.geometry.nozzle_length_um ?? preset.geometry.nozzle_radius_um * 4.5) * 1e-6;
 
-  const muPaS = controls.viscosityMpaS * 1e-3;
+  const effectiveViscosityMpaS = Math.max(
+    0.1,
+    options?.effectiveViscosityMpaS ?? controls.viscosityMpaS
+  );
+  const muPaS = effectiveViscosityMpaS * 1e-3;
   const muNomPaS = preset.fluid.viscosity_mpa_s * 1e-3;
-  const gammaNM = controls.surfaceTensionMnM * 1e-3;
+  const gammaNM = Math.max(1e-3, controls.surfaceTensionMnM * 1e-3);
+
+  const capillaryGate = resolveMeniscusCapillaryGate(
+    preset.geometry.nozzle_radius_um,
+    controls.surfaceTensionMnM,
+    controls.meniscusPressureMbar
+  );
+  const capillaryCeilingMbar =
+    options?.capillaryCeilingMbar ?? capillaryGate.capillaryCeilingMbar;
+  const meniscusState: MeniscusState =
+    options?.meniscusState ?? capillaryGate.meniscusState;
+  const meniscusSagRatio = clamp(
+    controls.meniscusPressureMbar / Math.max(1, capillaryCeilingMbar),
+    -1.2,
+    1.2
+  );
 
   const zetaVisc =
     ((8 * muPaS * lNozM) / Math.max(1e-18, rho * cEff * rNozM * rNozM)) *
@@ -113,16 +179,36 @@ export function solveScale1Acoustics(
   const kVel = nomVel1 / (nomOverdrive * Math.max(0.15, etaAcNom));
 
   const overdrive = Math.max(0, effectiveDriveVoltageV - vTh);
+  const rNomUm = preset.geometry.nozzle_radius_um;
+  const rEffectiveUm = preset.geometry.nozzle_radius_um;
+  const orificeAreaRatio = Math.pow(rEffectiveUm / Math.max(1, rNomUm), 2);
+  const gammaNomMnM = Math.max(1, preset.fluid.surface_tension_mn_m);
+  const capillaryEnergyScale = clamp(
+    1 - 0.12 * ((controls.surfaceTensionMnM - gammaNomMnM) / gammaNomMnM),
+    0.72,
+    1.28
+  );
+
   const viscAtten = Math.exp(
-    -0.038 * (controls.viscosityMpaS - preset.fluid.viscosity_mpa_s)
+    -0.038 * (effectiveViscosityMpaS - preset.fluid.viscosity_mpa_s)
   );
   const meniscusDelta =
     controls.meniscusPressureMbar - preset.fluid.meniscus_pressure_mbar;
   const meniscusBiasPl = 0.022 * nomV1 * meniscusDelta;
+  const floodVolumeMultiplier = meniscusState === 'flooding' ? 1.15 : 1.0;
 
   const v1Pl =
-    overdrive > 0
-      ? Math.max(0, kVol * overdrive * effectiveCoupling * viscAtten + meniscusBiasPl)
+    meniscusState !== 'air_ingestion' && overdrive > 0
+      ? Math.max(
+          0,
+          kVol *
+            overdrive *
+            effectiveCoupling *
+            viscAtten *
+            orificeAreaRatio *
+            capillaryEnergyScale +
+            meniscusBiasPl
+        ) * floodVolumeMultiplier
       : 0;
 
   const ohnesorge = muPaS / Math.sqrt(Math.max(1e-18, rho * gammaNM * dNozM));
@@ -135,7 +221,7 @@ export function solveScale1Acoustics(
 
   const tCapUs = Math.sqrt((rho * rNozM * rNozM * rNozM) / Math.max(1e-9, gammaNM)) * 1e6;
   const criticalLigamentRatio =
-    3.2 * (1 + 1.8 * ohnesorge) * (1 + 0.38 * tailBrakingFactor);
+    3.2 * (1 + 1.8 * ohnesorge) * (1 + 0.55 * tailBrakingFactor);
 
   const evaluateDpd = (dpdLevel: number) => {
     let sumGain = 0;
@@ -147,22 +233,28 @@ export function solveScale1Acoustics(
     }
     const idealVolPl = v1Pl * Math.max(0.2, sumGain);
     const vel0 =
-      overdrive > 0
+      meniscusState !== 'air_ingestion' && overdrive > 0
         ? Math.max(
             0,
             kVel *
               overdrive *
               velocityCoupling *
               Math.exp(
-                -0.045 * (controls.viscosityMpaS - preset.fluid.viscosity_mpa_s)
+                -0.045 * (effectiveViscosityMpaS - preset.fluid.viscosity_mpa_s)
               ) *
+              orificeAreaRatio *
+              capillaryEnergyScale *
               (1 + 0.12 * Math.log(dpdLevel))
           )
         : 0;
 
     const weber = (rho * vel0 * vel0 * dNozM) / Math.max(1e-9, gammaNM);
     const reynolds = (rho * vel0 * dNozM) / Math.max(1e-9, muPaS);
-    const canEject = overdrive > 0.25 && weber >= 6.8 && ohnesorge <= 1.12;
+    const canEject =
+      meniscusState !== 'air_ingestion' &&
+      overdrive > 0.25 &&
+      weber >= 6.8 &&
+      ohnesorge <= 1.12;
 
     const tBreakUs =
       1.52 * tCapUs * Math.pow(controls.pulseWidthNs / Math.max(50, tAcNs), 0.35) +
@@ -170,8 +262,7 @@ export function solveScale1Acoustics(
     const ligamentAspect = canEject
       ? (vel0 * tBreakUs) / Math.max(1, 2 * preset.geometry.nozzle_radius_um)
       : 0;
-    const derbyMaxWeber =
-      Math.pow(Math.max(4.5, 22 / Math.pow(Math.max(0.5, zNumber), 0.32)), 2) * 0.52;
+    const derbyMaxWeber = computeDerbyMaxWeber(zNumber);
 
     const hasSat =
       canEject && (ligamentAspect > criticalLigamentRatio || weber > derbyMaxWeber);
@@ -197,6 +288,8 @@ export function solveScale1Acoustics(
       reynolds,
       canEject,
       hasSat,
+      satShare,
+      tBreakUs,
       ligamentAspect,
       derbyMaxWeber,
     };
@@ -209,6 +302,7 @@ export function solveScale1Acoustics(
       volumePl: res.idealVolPl,
       velocityMS: res.vel0,
       hasSatellite: res.hasSat,
+      satShare: res.satShare,
       weber: res.weber,
       reynolds: res.reynolds,
     };
@@ -219,11 +313,15 @@ export function solveScale1Acoustics(
 
   const floorMarginV = Math.max(0, effectiveDriveVoltageV - vMin);
   const subOverdrivePenalty = overdrive < 1.0 ? 8.0 * (1.0 - overdrive) : 0;
+  const floodingJitterBonus = meniscusState === 'flooding' ? 4.5 : 0;
   const thresholdJitterCvPct = !active.canEject
     ? 100
     : Number(
         clamp(
-          1.5 + 8.0 * Math.exp(-floorMarginV / 0.5) + subOverdrivePenalty,
+          1.5 +
+            8.0 * Math.exp(-floorMarginV / 0.5) +
+            subOverdrivePenalty +
+            floodingJitterBonus,
           1.0,
           35.0
         ).toFixed(3)
@@ -240,10 +338,44 @@ export function solveScale1Acoustics(
     regime = 'satellite_breakup';
   }
 
-  const waveformTrace: { tUs: number; voltageV: number; cavityPressureKpa: number }[] = [];
   const pwUs = controls.pulseWidthNs * 1e-3;
   const periodUs = controls.subpulsePeriodNs * 1e-3;
   const tAcUs = tAcNs * 1e-3;
+
+  const meniscusRetractUs = Number(
+    (pwUs + 1.5 * tAcUs + 0.35 * tCapUs).toFixed(2)
+  );
+  const pinchOffUs = Number(
+    Math.max(
+      meniscusRetractUs + 1.2 * Math.max(tAcUs, 0.5),
+      active.tBreakUs + pwUs + 2.0 * tAcUs
+    ).toFixed(2)
+  );
+  const coalesceUs = Number(
+    (
+      pinchOffUs +
+      (activeDpd > 1
+        ? Math.max(2.5, (activeDpd - 1) * periodUs * 2.2 + 0.9 * tCapUs)
+        : Math.max(1.8, 0.65 * tCapUs))
+    ).toFixed(2)
+  );
+  const satellitePinchUs = Number(
+    (
+      active.hasSat
+        ? pinchOffUs +
+          0.45 * tCapUs +
+          0.25 * Math.max(0, active.ligamentAspect - criticalLigamentRatio) * tCapUs
+        : pinchOffUs
+    ).toFixed(2)
+  );
+  const strobeKinematics = {
+    meniscusRetractUs,
+    pinchOffUs,
+    coalesceUs,
+    satellitePinchUs,
+  };
+
+  const waveformTrace: { tUs: number; voltageV: number; cavityPressureKpa: number }[] = [];
   const tauUs = preset.acoustics.damping_tau_us;
   const rampUs = Math.min(0.045, pwUs * 0.22);
   const pulseEndUs = pwUs + 2 * rampUs;
@@ -306,6 +438,9 @@ export function solveScale1Acoustics(
     acousticTransitNs: tAcNs,
     viscousDampingZeta: zeta,
     resonanceEfficiency: etaAc,
+    effectiveViscosityMpaS,
+    meniscusState,
+    meniscusSagRatio,
     baseDropVolumePl: active.canEject ? v1Pl : 0,
     idealCoalescedVolumePl: active.idealVolPl,
     nonlinearGainRatio:
@@ -327,6 +462,7 @@ export function solveScale1Acoustics(
     voltageClamped,
     thresholdJitterCvPct,
     tailBrakingFactor,
+    strobeKinematics,
     dpdLadder,
     waveformTrace,
   };
