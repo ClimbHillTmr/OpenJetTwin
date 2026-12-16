@@ -1,37 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  FileJson,
-  Microscope,
-  RotateCcw,
-  ShieldCheck,
-  SlidersHorizontal,
-  X,
-} from 'lucide-react';
-import { BmpPatternModal } from './components/BmpPatternModal';
-import { ComplianceModal } from './components/ComplianceModal';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ConfocalMetrologyModal } from './components/ConfocalMetrologyModal';
 import {
-  FluidicsManifoldPanel,
-  MetrologyCalibratorPanel,
-  PrintheadAcousticsPanel,
-  StageKinematicsPanel,
-  SubstrateModulePanel,
-  TriggerPlannerPanel,
-} from './components/dock';
+  EngineeringDrawer,
+  type DrawerSectionRequest,
+} from './components/drawer/EngineeringDrawer';
 import {
   BrandEmblem,
   HeaderBar,
   type ActiveStage,
 } from './components/HeaderBar';
+import { PipelineOverview } from './components/stages/PipelineOverview';
 import {
   Stage1Jetting,
   type EngineeringDrawerSection,
 } from './components/stages/Stage1Jetting';
 import { Stage2Plan } from './components/stages/Stage2Plan';
-import { Viewport2Web3D } from './components/Viewport2Web3D';
-import { Viewport3DotMatrix } from './components/Viewport3DotMatrix';
+import { Stage3Leveling } from './components/stages/Stage3Leveling';
 import type {
   BmpSimulationConfig,
   JettingJob,
@@ -39,7 +23,7 @@ import type {
   StrategyTag,
   TwinControlState,
 } from './contracts/index.ts';
-import { evaluateLevelingAtTime, solveCoupledTwin } from './domains/index.ts';
+import { solveCoupledTwin } from './domains/index.ts';
 import { BUILTIN_PRESETS, createControlsFromPreset } from './presets/builtinPresets';
 import {
   computeSolarState,
@@ -92,16 +76,9 @@ export default function App(): React.ReactElement {
   );
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerSection, setDrawerSection] =
-    useState<EngineeringDrawerSection>('fluidics');
-  const drawerBodyRef = useRef<HTMLDivElement | null>(null);
-
-  const [bmpModalOpen, setBmpModalOpen] = useState(false);
+  const [drawerSectionRequest, setDrawerSectionRequest] =
+    useState<DrawerSectionRequest | null>(null);
   const [confocalModalOpen, setConfocalModalOpen] = useState(false);
-  const [complianceModal, setComplianceModal] = useState<{
-    open: boolean;
-    tab: 'compliance' | 'io';
-  }>({ open: false, tab: 'compliance' });
 
   // Sync URL hash routing (#stage=jetting|plan|leveling|overview)
   useEffect(() => {
@@ -126,27 +103,6 @@ export default function App(): React.ReactElement {
       }
     }
   };
-
-  // Close drawer on Escape
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDrawerOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
-
-  // Scroll drawer to requested section
-  useEffect(() => {
-    if (!drawerOpen || !drawerBodyRef.current) return;
-    const el = drawerBodyRef.current.querySelector(
-      `[data-drawer-section="${drawerSection}"]`
-    );
-    if (el && 'scrollIntoView' in el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }, [drawerOpen, drawerSection]);
 
   useEffect(() => {
     const res = resolveThemeMode(themeMode);
@@ -189,11 +145,6 @@ export default function App(): React.ReactElement {
     () => solveCoupledTwin(activePreset, controls),
     [activePreset, controls]
   );
-
-  const overviewLevelingFrame = useMemo(() => {
-    if (activeStage !== 'overview' && activeStage !== 'leveling') return null;
-    return evaluateLevelingAtTime(snapshot.levelingField, 400);
-  }, [activeStage, snapshot.levelingField]);
 
   const handleSelectPreset = (presetId: string) => {
     const found = presets.find((p) => p.preset_id === presetId);
@@ -306,7 +257,10 @@ export default function App(): React.ReactElement {
   };
 
   const openDrawerAt = (section: EngineeringDrawerSection) => {
-    setDrawerSection(section);
+    setDrawerSectionRequest((prev) => ({
+      section,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
     setDrawerOpen(true);
   };
 
@@ -384,246 +338,24 @@ export default function App(): React.ReactElement {
         )}
 
         {activeStage === 'leveling' && (
-          <div className="flex-1 p-3 flex flex-col gap-3">
-            <div className="ojt-card px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => navigateStage('plan')}
-                  className="ojt-btn !px-2.5 !py-1"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>{zh ? '上一步：打印方案' : 'Back: Print Plan'}</span>
-                </button>
-                <div>
-                  <div className="ojt-eyebrow">
-                    {zh ? 'PILLAR 03 · 液滴落点·铺展·流平 (BRIDGE)' : 'PILLAR 03 · LANDING, SPREADING & LEVELING (BRIDGE)'}
-                  </div>
-                  <div className="text-xs font-medium mt-0.5" style={{ color: 'var(--ink)' }}>
-                    {zh
-                      ? `膜态 ${snapshot.levelingField.filmRegime} · β_max=${snapshot.impactSpreading.betaMax.toFixed(2)} · 干膜均厚 ${overviewLevelingFrame ? overviewLevelingFrame.meanDryThicknessNm.toFixed(1) : '0.0'} nm`
-                      : `Regime: ${snapshot.levelingField.filmRegime} · β_max=${snapshot.impactSpreading.betaMax.toFixed(2)} · Mean Dry ${overviewLevelingFrame ? overviewLevelingFrame.meanDryThicknessNm.toFixed(1) : '0.0'} nm`}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => openDrawerAt('substrate')}
-                  className="ojt-btn !px-2.5 !py-1"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>{zh ? '基底/机台参数' : 'Substrate & Stage'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigateStage('overview')}
-                  className="ojt-btn ojt-btn-primary !px-2.5 !py-1"
-                >
-                  <span>{zh ? '全链路总览 →' : 'Pipeline Overview →'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 grid grid-cols-1 xl:grid-cols-2 gap-3 auto-rows-fr">
-              <Viewport3DotMatrix
-                snapshot={snapshot}
-                lang={lang}
-                resolvedTheme={resolvedTheme}
-                onPatchControls={handlePatchControls}
-                onToggleAbcCompensation={() =>
-                  handlePatchControls({
-                    abcPhaseCompensation: !(controls.abcPhaseCompensation ?? true),
-                  })
-                }
-                onOpenBmpModal={() => setBmpModalOpen(true)}
-              />
-              <Viewport2Web3D
-                snapshot={snapshot}
-                lang={lang}
-                resolvedTheme={resolvedTheme}
-              />
-            </div>
-          </div>
+          <Stage3Leveling
+            snapshot={snapshot}
+            controls={controls}
+            onChangeControls={handlePatchControls}
+            onOpenDrawerSection={openDrawerAt}
+            onNextStage={() => navigateStage('overview')}
+            lang={lang}
+            isNight={isNight}
+          />
         )}
 
         {activeStage === 'overview' && (
-          <main className="flex-1 p-4 flex flex-col gap-4 max-w-7xl w-full mx-auto">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="ojt-eyebrow">
-                  {zh ? '因果三支柱全链路总览' : 'THREE-PILLAR CAUSAL PIPELINE OVERVIEW'}
-                </div>
-                <h2 className="ojt-serif-title text-lg mt-0.5" style={{ color: 'var(--ink)' }}>
-                  {zh
-                    ? '① 出墨 → ② 打印方案 → ③ 落点·铺展·流平'
-                    : '1 Jetting → 2 Print Plan → 3 Landing, Spreading & Leveling'}
-                </h2>
-              </div>
-              <span className="font-mono text-xs ojt-pill-accent px-2.5 py-1">
-                {snapshot.solveDurationMs.toFixed(2)} ms · 4-Scale ROM
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1 items-stretch">
-              {/* Pillar 1 Summary Card */}
-              <section className="ojt-card p-4 flex flex-col justify-between gap-3">
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="ojt-pill-accent px-2 py-0.5 font-mono text-[11px] font-bold">
-                      01 · {zh ? '出墨' : 'JETTING'}
-                    </span>
-                    <span className="font-mono text-xs" style={{ color: 'var(--sage)' }}>
-                      Z = {snapshot.scale1.zNumber.toFixed(2)}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold" style={{ color: 'var(--ink)' }}>
-                    {zh ? '声腔波形与微滴成型' : 'Acoustics & Drop Formation'}
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 font-mono text-xs ojt-tabular">
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '合滴体积' : 'Drop Vol'}
-                      </span>
-                      <strong>{snapshot.scale1.idealCoalescedVolumePl.toFixed(2)} pL</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '喷射速度' : 'Jet Vel'}
-                      </span>
-                      <strong>{snapshot.scale1.initialVelocityMS.toFixed(2)} m/s</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        We / Re
-                      </span>
-                      <strong>
-                        {snapshot.scale1.weber.toFixed(1)} / {snapshot.scale1.reynolds.toFixed(0)}
-                      </strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '热耦合黏度' : 'μ_eff'}
-                      </span>
-                      <strong>{snapshot.scale1.effectiveViscosityMpaS.toFixed(2)} mPa·s</strong>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigateStage('jetting')}
-                  className="ojt-btn ojt-btn-primary w-full justify-between px-3 py-2"
-                >
-                  <span>{zh ? '深入出墨阶段' : 'Open Jetting Studio'}</span>
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              </section>
-
-              {/* Pillar 2 Summary Card */}
-              <section className="ojt-card p-4 flex flex-col justify-between gap-3">
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="ojt-pill-accent px-2 py-0.5 font-mono text-[11px] font-bold">
-                      02 · {zh ? '打印方案' : 'PRINT PLAN'}
-                    </span>
-                    <span className="font-mono text-xs" style={{ color: 'var(--accent)' }}>
-                      {snapshot.swathPlan.passCount} {zh ? '趟' : 'Passes'}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold" style={{ color: 'var(--ink)' }}>
-                    {zh ? '版图编译与多趟排程' : 'Pattern & Swath Compilation'}
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 font-mono text-xs ojt-tabular">
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '图案源' : 'Source'}
-                      </span>
-                      <strong>{snapshot.swathPlan.patternSource}</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '单场耗时' : 'Cycle Time'}
-                      </span>
-                      <strong>{snapshot.scale4.fieldCycleTimeS.toFixed(2)} s</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '着陆点数' : 'Total Drops'}
-                      </span>
-                      <strong>{snapshot.scale4.dots.length}</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '边缘越界' : 'Edge Spill'}
-                      </span>
-                      <strong>{snapshot.scale4.keepoutOverhangUm.toFixed(1)} µm</strong>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigateStage('plan')}
-                  className="ojt-btn ojt-btn-primary w-full justify-between px-3 py-2"
-                >
-                  <span>{zh ? '深入打印方案' : 'Open Print Plan'}</span>
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              </section>
-
-              {/* Pillar 3 Summary Card */}
-              <section className="ojt-card p-4 flex flex-col justify-between gap-3">
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="ojt-pill-sage px-2 py-0.5 font-mono text-[11px] font-bold">
-                      03 · {zh ? '落点·铺展·流平' : 'LEVELING'}
-                    </span>
-                    <span className="font-mono text-xs" style={{ color: 'var(--sage)' }}>
-                      θ_c = {snapshot.substrate.contactAngleDeg.toFixed(1)}°
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold" style={{ color: 'var(--ink)' }}>
-                    {zh ? '气动着陆与薄膜毛细流平' : 'Landing, Spreading & Leveling'}
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 font-mono text-xs ojt-tabular">
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '着陆 RMS' : 'Landing RMS'}
-                      </span>
-                      <strong>{snapshot.scale4.landingRmsErrorUm.toFixed(1)} µm</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '最大铺展 β_max' : 'Spread β_max'}
-                      </span>
-                      <strong>{snapshot.impactSpreading.betaMax.toFixed(2)}×</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '并合连通率' : 'Coalescence'}
-                      </span>
-                      <strong>{snapshot.levelingField.coalescenceConnectivityPct.toFixed(0)}%</strong>
-                    </div>
-                    <div className="ojt-subcard p-2">
-                      <span className="text-[10px] block font-sans" style={{ color: 'var(--muted)' }}>
-                        {zh ? '干膜均厚 (0.4s)' : 'Mean Dry (0.4s)'}
-                      </span>
-                      <strong>
-                        {overviewLevelingFrame ? overviewLevelingFrame.meanDryThicknessNm.toFixed(0) : '0'} nm
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigateStage('leveling')}
-                  className="ojt-btn ojt-btn-primary w-full justify-between px-3 py-2"
-                >
-                  <span>{zh ? '深入落点与流平' : 'Open Leveling View'}</span>
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              </section>
-            </div>
-          </main>
+          <PipelineOverview
+            snapshot={snapshot}
+            lang={lang}
+            isNight={isNight}
+            onSelectStage={navigateStage}
+          />
         )}
 
         <footer
@@ -667,155 +399,17 @@ export default function App(): React.ReactElement {
         </footer>
       </div>
 
-      {/* Slide-Over Auxiliary Engineering Drawer Bridge (420px, closed by default) */}
-      {drawerOpen && (
-        <div className="fixed inset-0 z-40 flex justify-end">
-          <div
-            className="fixed inset-0 backdrop-blur-[1px]"
-            style={{ backgroundColor: 'var(--backdrop-bg)' }}
-            onClick={() => setDrawerOpen(false)}
-          />
-          <aside
-            role="dialog"
-            aria-modal="true"
-            aria-label={zh ? '工程辅控抽屉' : 'Engineering Drawer'}
-            className="relative z-10 w-full max-w-[420px] h-full border-l flex flex-col shadow-2xl"
-            style={{
-              backgroundColor: 'var(--bg-alt)',
-              borderColor: 'var(--line-strong)',
-              color: 'var(--ink)',
-            }}
-          >
-            <div
-              className="border-b px-4 py-3 flex items-center justify-between gap-2"
-              style={{
-                backgroundColor: 'var(--header-bg)',
-                borderColor: 'var(--line)',
-              }}
-            >
-              <div>
-                <div className="ojt-eyebrow">
-                  {zh ? '辅助工程参数、标定与合规抽屉' : 'AUXILIARY ENGINEERING & CALIBRATION'}
-                </div>
-                <div className="text-xs font-semibold mt-0.5" style={{ color: 'var(--ink)' }}>
-                  {zh ? '机台运动学 · 负压水力 · 多排对齐 · Schema' : 'Stage · Fluidics · Alignment · Schema'}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleResetPreset}
-                  className="ojt-btn !px-2 !py-1 !text-[11px]"
-                  title={zh ? '恢复预设标称参数' : 'Reset preset defaults'}
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>{zh ? '复位' : 'Reset'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerOpen(false)}
-                  className="ojt-btn !p-1.5"
-                  aria-label="Close drawer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div
-              ref={drawerBodyRef}
-              className="ojt-scroll flex-1 overflow-y-auto p-3 space-y-3 text-xs"
-            >
-              <div data-drawer-section="fluidics">
-                <FluidicsManifoldPanel
-                  snapshot={snapshot}
-                  lang={lang}
-                  onChange={handlePatchControls}
-                />
-              </div>
-              <div data-drawer-section="stage">
-                <StageKinematicsPanel
-                  snapshot={snapshot}
-                  lang={lang}
-                  onChange={handlePatchControls}
-                />
-              </div>
-              <div data-drawer-section="substrate">
-                <SubstrateModulePanel
-                  snapshot={snapshot}
-                  lang={lang}
-                  onChange={handlePatchControls}
-                />
-              </div>
-              <div data-drawer-section="alignment">
-                <TriggerPlannerPanel
-                  snapshot={snapshot}
-                  lang={lang}
-                  onChange={handlePatchControls}
-                />
-              </div>
-              <div data-drawer-section="metrology">
-                <MetrologyCalibratorPanel
-                  snapshot={snapshot}
-                  lang={lang}
-                  onChange={handlePatchControls}
-                  onOpenConfocalModal={() => setConfocalModalOpen(true)}
-                />
-              </div>
-              <div data-drawer-section="acoustics">
-                <PrintheadAcousticsPanel
-                  snapshot={snapshot}
-                  lang={lang}
-                  onChange={handlePatchControls}
-                />
-              </div>
-
-              <section
-                data-drawer-section="compliance"
-                className="ojt-card p-3 space-y-2"
-              >
-                <div className="font-semibold" style={{ color: 'var(--ink)' }}>
-                  {zh ? '06 / 开源合规与 Schema JSON 导入导出' : '06 / Clean-Room & Schema I/O'}
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setConfocalModalOpen(true)}
-                    className="ojt-btn !px-2 !py-1.5 !text-[11px]"
-                  >
-                    <Microscope className="h-3.5 w-3.5" style={{ color: 'var(--sage)' }} />
-                    <span>{zh ? '共聚焦' : 'Confocal'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setComplianceModal({ open: true, tab: 'compliance' })}
-                    className="ojt-btn !px-2 !py-1.5 !text-[11px]"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--sage)' }} />
-                    <span>MIT</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setComplianceModal({ open: true, tab: 'io' })}
-                    className="ojt-btn !px-2 !py-1.5 !text-[11px]"
-                  >
-                    <FileJson className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                    <span>JSON I/O</span>
-                  </button>
-                </div>
-              </section>
-            </div>
-          </aside>
-        </div>
-      )}
-
-      <BmpPatternModal
-        open={bmpModalOpen}
+      <EngineeringDrawer
+        open={drawerOpen}
+        sectionRequest={drawerSectionRequest}
         snapshot={snapshot}
         lang={lang}
-        resolvedTheme={resolvedTheme}
-        onApplyBmpConfig={handleApplyBmpConfig}
-        onClose={() => setBmpModalOpen(false)}
+        onChangeControls={handlePatchControls}
+        onResetPreset={handleResetPreset}
+        onOpenConfocalModal={() => setConfocalModalOpen(true)}
+        onImportPreset={handleImportPreset}
+        onImportJob={handleImportJob}
+        onClose={() => setDrawerOpen(false)}
       />
 
       <ConfocalMetrologyModal
@@ -824,16 +418,6 @@ export default function App(): React.ReactElement {
         lang={lang}
         onPatchControls={handlePatchControls}
         onClose={() => setConfocalModalOpen(false)}
-      />
-
-      <ComplianceModal
-        open={complianceModal.open}
-        initialTab={complianceModal.tab}
-        snapshot={snapshot}
-        lang={lang}
-        onImportPreset={handleImportPreset}
-        onImportJob={handleImportJob}
-        onClose={() => setComplianceModal((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );

@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import type { CoupledTwinSnapshot, SubstrateFieldGeometry } from '../../contracts';
-import { mapBmpPixelToDpd, maxDpdForBpp, resolvePaletteDpd } from '../../domains';
+import type { CoupledTwinSnapshot, SubstrateFieldGeometry } from '../../contracts/index.ts';
+import { mapBmpPixelToDpd, maxDpdForBpp, resolvePaletteDpd } from '../../domains/index.ts';
 import {
   createWeb3DSceneHandles,
+  disposeWeb3DSceneHandles,
+  MAX_HEAD_ROWS,
   MAX_LANDED_INSTANCES,
   MAX_NOZZLE_INSTANCES,
   MAX_RAIN_INSTANCES,
@@ -11,10 +13,11 @@ import {
   type CanvasPalette,
   type ColorMode3D,
   type Web3DSceneHandles,
-} from './web3dSceneFactory';
+} from './web3dSceneFactory.ts';
 
 export {
   createWeb3DSceneHandles,
+  disposeWeb3DSceneHandles,
   MAX_LANDED_INSTANCES,
   MAX_NOZZLE_INSTANCES,
   MAX_RAIN_INSTANCES,
@@ -27,6 +30,29 @@ export {
 export interface Web3DMotionState {
   headX: number;
   dirSign: 1 | -1;
+}
+
+/**
+ * Computes physical centered X offset [mm] for nozzle row `rowIndex` in a `totalRows` head.
+ * Matches Domain 05B (`manifoldHydraulics.ts`) exactly so 4-row heads never collapse rows 1..3.
+ */
+export function computeRowPhysicalOffsetXMm(
+  rowIndex: number,
+  totalRows: number,
+  rowOffsetMm: number
+): number {
+  const safeRows = Math.max(1, Math.round(totalRows));
+  if (safeRows <= 1) return 0;
+  return (rowIndex - (safeRows - 1) * 0.5) * rowOffsetMm;
+}
+
+/**
+ * Maps real contact-angle-dependent spherical-cap apex height [um] to world Z scale,
+ * preserving the 2.15x lateral dot visualization multiplier and macro Z_EXAG factor.
+ */
+export function computeLandedCapZScaleWorld(wetApexHeightUm: number): number {
+  if (!Number.isFinite(wetApexHeightUm) || wetApexHeightUm <= 0) return 0.004;
+  return Math.max(0.004, (wetApexHeightUm / 1000) * 2.15 * Z_EXAG);
 }
 
 /**
@@ -92,11 +118,11 @@ export function stepWeb3DDropletRainFrame(params: {
   const nTotal = nozArr.length;
   const phases = Math.max(1, snap.preset.geometry.shared_wall_phases);
   const rows = Math.max(1, snap.preset.geometry.rows);
-  const visualRowHalfSpan =
-    rows > 1 ? Math.min(0.82, Math.max(0.24, snap.scale2.rowOffsetMm * 0.165)) : 0;
   const stride = Math.max(1, Math.floor(nTotal / 180));
 
-  const rowColors = isLight ? ['#205b6d', '#a66236'] : ['#7fd4d2', '#e8af7d'];
+  const rowColors = isLight
+    ? ['#205b6d', '#a66236', '#356b5c', '#5b5688']
+    : ['#7fd4d2', '#e8af7d', '#9cd8b8', '#b8b0e8'];
   const phaseColors = isLight
     ? ['#205b6d', '#9c6b3b', '#356b5c', '#5b5688']
     : ['#7fd4d2', '#e2b686', '#9cd8b8', '#b8b0e8'];
@@ -114,8 +140,7 @@ export function stepWeb3DDropletRainFrame(params: {
       if (!noz.active || noz.isMisfire || noz.effectiveVolumePl <= 0.05) continue;
 
       const localY = (k / Math.max(1, nTotal - 1) - 0.5) * 8.0;
-      const rowSign = rows > 1 ? (noz.row === 0 ? -1 : 1) : 0;
-      const localX = rowSign * visualRowHalfSpan;
+      const localX = computeRowPhysicalOffsetXMm(noz.row, rows, snap.scale2.rowOffsetMm);
 
       const launchX = motion.headX + localX * cosVisYaw - localY * sinVisYaw;
       const launchY = localX * sinVisYaw + localY * cosVisYaw;
@@ -296,8 +321,9 @@ export function updateWeb3DStageTrajectory(
 }
 
 /**
- * Synchronizes wafer topography, single printing zone border, corner + fiducials,
- * dual-row nozzle instances, manifold droop curve, and landed spherical-cap footprints.
+ * Synchronizes wafer topography, single printing zone border, glowing leveling ROI frame,
+ * corner fiducials, all physical multi-row nozzle rails, manifold droop curve, and
+ * contact-angle-accurate landed spherical-cap footprints.
  */
 export function syncWeb3DStaticSnapshot(
   handles: Web3DSceneHandles,
@@ -312,40 +338,42 @@ export function syncWeb3DStaticSnapshot(
   handles.scene.fog = new THREE.FogExp2(pal.web3dBg, 0.016);
   handles.headBodyMat.color.set(pal.web3dHeadBody);
   handles.headEdgeMat.color.set(pal.web3dHeadEdge);
-  handles.row0RailMat.color.set(pal.driveStroke);
-  handles.row1RailMat.color.set(pal.sandStroke);
   handles.pressureLineMat.color.set(pal.sandStroke);
   handles.keepoutMat.color.set(pal.alertStroke);
+  handles.levelingRoiMat.color.set(isLight ? '#0f766e' : '#5eead4');
   handles.fiducialMat.color.set(pal.sandStroke);
 
   updateWeb3DStageTrajectory(handles, snapshot, pal, showTrajectory);
 
-  const { preset, controls, scale2, scale4 } = snapshot;
+  const { preset, controls, scale2, scale4, levelingField } = snapshot;
   const rows = Math.max(1, preset.geometry.rows);
   const singleRowMode = rows > 1 && controls.rowMode === 'single_row_collinear';
-  const visualRowHalfSpan =
-    rows > 1 ? Math.min(0.82, Math.max(0.24, scale2.rowOffsetMm * 0.165)) : 0;
+  const fullRowSpanMm = rows > 1 ? (rows - 1) * scale2.rowOffsetMm : 0;
 
-  const headScaleX = rows > 1 ? Math.max(0.95, (visualRowHalfSpan * 2 + 0.72) / 1.85) : 0.72;
+  const headScaleX = Math.max(0.72, (fullRowSpanMm + 0.85) / 1.85);
   handles.headBody.scale.set(headScaleX, 1, 1);
   handles.headEdges.scale.set(headScaleX, 1, 1);
 
-  if (rows > 1) {
-    handles.row0Rail.geometry.setFromPoints([
-      new THREE.Vector3(-visualRowHalfSpan, -4.2, 0.03),
-      new THREE.Vector3(-visualRowHalfSpan, 4.2, 0.03),
-    ]);
-    handles.row1Rail.geometry.setFromPoints([
-      new THREE.Vector3(visualRowHalfSpan, -4.2, 0.03),
-      new THREE.Vector3(visualRowHalfSpan, 4.2, 0.03),
-    ]);
-    handles.row1RailMat.opacity = singleRowMode ? 0.16 : 0.85;
-  } else {
-    handles.row0Rail.geometry.setFromPoints([
-      new THREE.Vector3(0, -4.2, 0.03),
-      new THREE.Vector3(0, 4.2, 0.03),
-    ]);
-    handles.row1Rail.geometry.setFromPoints([]);
+  const railPalette = isLight
+    ? [pal.driveStroke, pal.sandStroke, pal.sageStroke, '#5b5688']
+    : [pal.driveStroke, pal.sandStroke, pal.sageStroke, '#b8b0e8'];
+
+  const visibleRowCount = Math.min(rows, MAX_HEAD_ROWS);
+  for (let r = 0; r < handles.rowRails.length; r += 1) {
+    const rail = handles.rowRails[r];
+    if (r < visibleRowCount) {
+      const rx = computeRowPhysicalOffsetXMm(r, rows, scale2.rowOffsetMm);
+      rail.line.geometry.setFromPoints([
+        new THREE.Vector3(rx, -4.2, 0.03),
+        new THREE.Vector3(rx, 4.2, 0.03),
+      ]);
+      rail.mat.color.set(railPalette[r % railPalette.length]);
+      rail.mat.opacity = singleRowMode && r !== 0 ? 0.16 : 0.88;
+      rail.line.visible = true;
+    } else {
+      rail.line.geometry.setFromPoints([]);
+      rail.line.visible = false;
+    }
   }
 
   const posAttr = handles.waferGeom.attributes.position as THREE.BufferAttribute;
@@ -376,6 +404,44 @@ export function syncWeb3DStaticSnapshot(
     new THREE.Vector3(-bx, by, waferBowZ(-bx, by, controls.waferBowUm) + 0.04),
   ]);
 
+  // Subtle glowing micro-patch ROI frame box matching Pillar 3's active patchSizeMm
+  const roiHalf = levelingField.patchSizeMm * 0.5;
+  const roiRecess = -0.085;
+  const z00 = waferBowZ(-roiHalf, -roiHalf, controls.waferBowUm) + roiRecess;
+  const z10 = waferBowZ(roiHalf, -roiHalf, controls.waferBowUm) + roiRecess;
+  const z11 = waferBowZ(roiHalf, roiHalf, controls.waferBowUm) + roiRecess;
+  const z01 = waferBowZ(-roiHalf, roiHalf, controls.waferBowUm) + roiRecess;
+  const roiLift = 0.14;
+  handles.levelingRoiBorder.geometry.setFromPoints([
+    // Bottom perimeter loop
+    new THREE.Vector3(-roiHalf, -roiHalf, z00 + 0.015),
+    new THREE.Vector3(roiHalf, -roiHalf, z10 + 0.015),
+    new THREE.Vector3(roiHalf, -roiHalf, z10 + 0.015),
+    new THREE.Vector3(roiHalf, roiHalf, z11 + 0.015),
+    new THREE.Vector3(roiHalf, roiHalf, z11 + 0.015),
+    new THREE.Vector3(-roiHalf, roiHalf, z01 + 0.015),
+    new THREE.Vector3(-roiHalf, roiHalf, z01 + 0.015),
+    new THREE.Vector3(-roiHalf, -roiHalf, z00 + 0.015),
+    // Top glowing bezel loop
+    new THREE.Vector3(-roiHalf, -roiHalf, z00 + roiLift),
+    new THREE.Vector3(roiHalf, -roiHalf, z10 + roiLift),
+    new THREE.Vector3(roiHalf, -roiHalf, z10 + roiLift),
+    new THREE.Vector3(roiHalf, roiHalf, z11 + roiLift),
+    new THREE.Vector3(roiHalf, roiHalf, z11 + roiLift),
+    new THREE.Vector3(-roiHalf, roiHalf, z01 + roiLift),
+    new THREE.Vector3(-roiHalf, roiHalf, z01 + roiLift),
+    new THREE.Vector3(-roiHalf, -roiHalf, z00 + roiLift),
+    // 4 corner vertical posts
+    new THREE.Vector3(-roiHalf, -roiHalf, z00 + 0.015),
+    new THREE.Vector3(-roiHalf, -roiHalf, z00 + roiLift),
+    new THREE.Vector3(roiHalf, -roiHalf, z10 + 0.015),
+    new THREE.Vector3(roiHalf, -roiHalf, z10 + roiLift),
+    new THREE.Vector3(roiHalf, roiHalf, z11 + 0.015),
+    new THREE.Vector3(roiHalf, roiHalf, z11 + roiLift),
+    new THREE.Vector3(-roiHalf, roiHalf, z01 + 0.015),
+    new THREE.Vector3(-roiHalf, roiHalf, z01 + roiLift),
+  ]);
+
   const fidPts: THREE.Vector3[] = [];
   const arm = 0.24;
   for (const fid of geom.fiducialsMm) {
@@ -393,7 +459,9 @@ export function syncWeb3DStaticSnapshot(
   const nozzles = scale2.nozzles;
   const nVis = Math.min(nozzles.length, MAX_NOZZLE_INSTANCES);
 
-  const rowColors = isLight ? ['#205b6d', '#a66236'] : ['#7fd4d2', '#e8af7d'];
+  const rowColors = isLight
+    ? ['#205b6d', '#a66236', '#356b5c', '#5b5688']
+    : ['#7fd4d2', '#e8af7d', '#9cd8b8', '#b8b0e8'];
   const phaseColors = isLight
     ? ['#205b6d', '#9c6b3b', '#356b5c', '#5b5688']
     : ['#7fd4d2', '#e2b686', '#9cd8b8', '#b8b0e8'];
@@ -405,8 +473,7 @@ export function syncWeb3DStaticSnapshot(
   for (let k = 0; k < nVis; k += 1) {
     const noz = nozzles[k];
     const yPos = (k / Math.max(1, nVis - 1) - 0.5) * 8.0;
-    const rowSign = rows > 1 ? (noz.row === 0 ? -1 : 1) : 0;
-    const xOff = rowSign * visualRowHalfSpan;
+    const xOff = computeRowPhysicalOffsetXMm(noz.row, rows, scale2.rowOffsetMm);
 
     dummy.position.set(xOff, yPos, 0.01);
     dummy.scale.setScalar(noz.active ? 1.14 : 0.72);
@@ -454,14 +521,27 @@ export function syncWeb3DStaticSnapshot(
   let landedCount = 0;
   const cSage = isLight ? '#3e6965' : '#a8cfc1';
 
+  // Memoize wetApexHeightUm(θ_c) per rounded droplet volume to keep 4500-dot updates < 0.1 ms
+  const capZCache = new Map<number, number>();
+  const resolveCapZ = (volPl: number): number => {
+    const key = Math.round(volPl * 100);
+    const cached = capZCache.get(key);
+    if (cached !== undefined) return cached;
+    const evalW = geom.evaluateDropletWetting(volPl);
+    const zVal = computeLandedCapZScaleWorld(evalW.wetApexHeightUm);
+    capZCache.set(key, zVal);
+    return zVal;
+  };
+
   for (let i = 0; i < dots.length && landedCount < MAX_LANDED_INSTANCES; i += step) {
     const d = dots[i];
     const baseZ =
       waferBowZ(d.xMm, d.yMm, controls.waferBowUm) + (d.inKeepout ? 0.008 : -0.082);
     const rMm = Math.max(0.025, (d.footprintRadiusUm / 1000) * 2.15);
+    const hWorld = resolveCapZ(d.volumePl);
 
     dummy.position.set(d.xMm, d.yMm, baseZ);
-    dummy.scale.set(rMm, rMm, rMm * 0.45);
+    dummy.scale.set(rMm, rMm, hWorld);
     dummy.updateMatrix();
     handles.landedMesh.setMatrixAt(landedCount, dummy.matrix);
 

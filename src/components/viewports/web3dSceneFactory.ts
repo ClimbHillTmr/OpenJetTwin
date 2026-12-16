@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { getCanvasPalette } from '../../utils/themeAndI18n';
+import type { getCanvasPalette } from '../../utils/themeAndI18n.ts';
 
 export type CanvasPalette = ReturnType<typeof getCanvasPalette>;
 
 export const MAX_NOZZLE_INSTANCES = 1400;
 export const MAX_RAIN_INSTANCES = 1800;
 export const MAX_LANDED_INSTANCES = 4500;
+export const MAX_HEAD_ROWS = 8;
 export const Z_EXAG = 3.2;
 
 export type ColorMode3D = 'dual_row' | 'abc_phase' | 'volume_droop';
@@ -14,6 +15,11 @@ export type ColorMode3D = 'dual_row' | 'abc_phase' | 'volume_droop';
 export function waferBowZ(xMm: number, yMm: number, bowUm: number): number {
   const r2 = (xMm * xMm) / 25 + (yMm * yMm) / 16;
   return -(bowUm / 1000) * Math.min(1.15, r2 * 0.55) * Z_EXAG;
+}
+
+export interface RowRailHandle {
+  line: THREE.LineSegments;
+  mat: THREE.LineBasicMaterial;
 }
 
 export interface Web3DSceneHandles {
@@ -26,16 +32,15 @@ export interface Web3DSceneHandles {
   headEdges: THREE.LineSegments;
   headBodyMat: THREE.MeshStandardMaterial;
   headEdgeMat: THREE.LineBasicMaterial;
-  row0Rail: THREE.LineSegments;
-  row0RailMat: THREE.LineBasicMaterial;
-  row1Rail: THREE.LineSegments;
-  row1RailMat: THREE.LineBasicMaterial;
+  rowRails: RowRailHandle[];
   nozzleMesh: THREE.InstancedMesh;
   pressureLine: THREE.Line;
   pressureLineMat: THREE.LineBasicMaterial;
   waferGeom: THREE.PlaneGeometry;
   keepoutBorder: THREE.LineLoop;
   keepoutMat: THREE.LineBasicMaterial;
+  levelingRoiBorder: THREE.LineSegments;
+  levelingRoiMat: THREE.LineBasicMaterial;
   fiducialLines: THREE.LineSegments;
   fiducialMat: THREE.LineBasicMaterial;
   stageTrajectoryGroup: THREE.Group;
@@ -50,8 +55,8 @@ export interface Web3DSceneHandles {
 }
 
 /**
- * Constructs Three.js scene, lights, wafer surface, stage trajectory group,
- * dual-row printhead group, and InstancedMesh pools for Viewport 2.
+ * Constructs Three.js scene, lights, wafer surface, leveling ROI frame,
+ * stage trajectory group, multi-row printhead group, and InstancedMesh pools.
  */
 export function createWeb3DSceneHandles(
   container: HTMLElement,
@@ -115,6 +120,17 @@ export function createWeb3DSceneHandles(
   const keepoutBorder = new THREE.LineLoop(new THREE.BufferGeometry(), keepoutMat);
   scene.add(keepoutBorder);
 
+  const levelingRoiMat = new THREE.LineBasicMaterial({
+    color: pal.driveStroke,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const levelingRoiBorder = new THREE.LineSegments(
+    new THREE.BufferGeometry(),
+    levelingRoiMat
+  );
+  scene.add(levelingRoiBorder);
+
   const fiducialMat = new THREE.LineBasicMaterial({ color: pal.sandStroke });
   const fiducialLines = new THREE.LineSegments(new THREE.BufferGeometry(), fiducialMat);
   scene.add(fiducialLines);
@@ -144,7 +160,7 @@ export function createWeb3DSceneHandles(
     metalness: 0.55,
     roughness: 0.32,
     transparent: true,
-    opacity: 0.86,
+    opacity: 0.54,
   });
   const headBody = new THREE.Mesh(headBodyGeom, headBodyMat);
   headBody.position.set(0, 0, 0.62);
@@ -159,21 +175,17 @@ export function createWeb3DSceneHandles(
   headEdges.position.copy(headBody.position);
   headGroup.add(headEdges);
 
-  const row0RailMat = new THREE.LineBasicMaterial({
-    color: pal.driveStroke,
-    transparent: true,
-    opacity: 0.82,
-  });
-  const row0Rail = new THREE.LineSegments(new THREE.BufferGeometry(), row0RailMat);
-  headGroup.add(row0Rail);
-
-  const row1RailMat = new THREE.LineBasicMaterial({
-    color: pal.sandStroke,
-    transparent: true,
-    opacity: 0.82,
-  });
-  const row1Rail = new THREE.LineSegments(new THREE.BufferGeometry(), row1RailMat);
-  headGroup.add(row1Rail);
+  const rowRails: RowRailHandle[] = [];
+  for (let r = 0; r < MAX_HEAD_ROWS; r += 1) {
+    const mat = new THREE.LineBasicMaterial({
+      color: pal.driveStroke,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const line = new THREE.LineSegments(new THREE.BufferGeometry(), mat);
+    headGroup.add(line);
+    rowRails.push({ line, mat });
+  }
 
   const nozGeom = new THREE.CylinderGeometry(0.042, 0.03, 0.14, 8);
   nozGeom.rotateX(Math.PI / 2);
@@ -220,16 +232,15 @@ export function createWeb3DSceneHandles(
     headEdges,
     headBodyMat,
     headEdgeMat,
-    row0Rail,
-    row0RailMat,
-    row1Rail,
-    row1RailMat,
+    rowRails,
     nozzleMesh,
     pressureLine,
     pressureLineMat,
     waferGeom,
     keepoutBorder,
     keepoutMat,
+    levelingRoiBorder,
+    levelingRoiMat,
     fiducialLines,
     fiducialMat,
     stageTrajectoryGroup,
@@ -242,4 +253,25 @@ export function createWeb3DSceneHandles(
     rainMesh,
     landedMesh,
   };
+}
+
+export function disposeWeb3DSceneHandles(handles: Web3DSceneHandles): void {
+  handles.controls.dispose();
+  handles.scene.traverse((obj) => {
+    const meshOrLine = obj as {
+      geometry?: THREE.BufferGeometry;
+      material?: THREE.Material | THREE.Material[];
+    };
+    if (meshOrLine.geometry) {
+      meshOrLine.geometry.dispose();
+    }
+    if (meshOrLine.material) {
+      if (Array.isArray(meshOrLine.material)) {
+        for (const m of meshOrLine.material) m.dispose();
+      } else {
+        meshOrLine.material.dispose();
+      }
+    }
+  });
+  handles.renderer.dispose();
 }

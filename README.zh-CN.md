@@ -57,7 +57,7 @@ flowchart LR
 
 ### `.bmp` 位图输入与七域全耦合仿真工作流
 
-点击顶栏 **「导入 BMP」**（或视窗 03 右上角 **`.BMP`** 按钮）打开 [`BmpPatternModal.tsx`](src/components/BmpPatternModal.tsx)，即可将任意位图版图直接注入七域物理引擎：
+直接在 **② 打印方案工作室**（[`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx)）内选择内置测试图样或拖拽上传任意 `.bmp` 文件，即可将位图版图直接注入七域物理引擎：
 
 - **`1–32 bit` 原生二进制 DIB 内存解析**：[`bmpCodec.ts`](src/utils/bmpCodec.ts) 在浏览器本地内存中直接解析 `1 / 2 / 4 / 8-bit`（调色板索引或灰度）及 `24 / 32-bit` 无压缩 `.bmp` 文件，完整支持 4 字节行对齐、倒序/正序行扫描、四种极性映射（`自动识别 / 深色为墨 / 浅色为墨 / 调色板索引直通`）、`90°` 行列转置，并内置 **3 组可一键载入亦可下载至本地编辑再回传的标准科研测试 `.bmp` 图样**。
 - **真实空间负载与形态学锁边耦合**：位图每一行的实际开孔占空比直接投影至物理喷嘴阵列，驱动一维泊松公共歧管压降槽产生真实非对称凹陷；在`分区锁边混合`（`hybrid_edge_lock`）策略下自动对 `.bmp` 图形边缘执行形态学轮廓识别（边缘像素锁定 `1 dpd` 防外溢，内部高灰阶快填）；加载百万像素级大图时自动启用峰值保持降采样，保障 Web3D 稳定 `60 FPS`。
@@ -69,10 +69,10 @@ flowchart LR
 
 [`src/components/`](src/components/) 下的每个视口容器均严格控制在 `<= 270 LOC`，底层由 [`src/components/viewports/`](src/components/viewports/) 中的独立 2D Canvas / 3D WebGL 渲染引擎驱动，配合左侧 [`src/components/dock/`](src/components/dock/) 六个按物理域着色的 SI 参数控制面板实时联动：
 
-- **01 · 单孔声腔双轨示波器与微距频闪（[`Viewport1Acoustics.tsx`](src/components/Viewport1Acoustics.tsx)）** — 左侧绘制分段线性驱动波形 $V(t)$ 与 1D Bogy–Talke 腔压振荡曲线 $p(t)$（含半透明包络渐变与主动尾制动徽标）；右侧提供可逐微秒拖动的 `0–99 µs` 弯月面回缩、液丝夹断、空中追尾合滴与尾随卫星滴微距频闪仪。
+- **01 · 单孔声腔双轨示波器、微距频闪与 Derby 相图（[`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx)）** — 左侧绘制分段线性驱动波形 $V(t)$ 与 1D Bogy–Talke 腔压振荡曲线 $p(t)$（含主动尾制动徽标与同步游标）；右侧提供可逐微秒拖动的 `0–99 µs` 弯月面回缩、液丝夹断、空中追尾合滴与尾随卫星滴微距频闪仪，并同屏联动 Derby `(Re, We, Z)` 适印相图。
 - **02 · 三维滑台助跑包络、双排流道水力与液滴雨 Web3D（[`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)）** — 基于原生 `THREE.InstancedMesh` 与半球柔和补光，实时渲染双排（`R0/R1`）/ `ABC` 三相 / 流道掉量热力喷嘴阵列、前轨三维梯形加减速恒速门丝带、公共歧管压降曲线、按 `.bmp` 像素空间门控喷射的三维液滴雨，并支持导出无水印科研快照 PNG。
 - **03 · 滑台助跑轨迹、双排偏航劈裂与 `6×` 微距卡尺（[`Viewport3DotMatrix.tsx`](src/components/Viewport3DotMatrix.tsx)）** — 顶部 `1:1` 同步显示滑台速度包络 $V_x(x)$，场内绘制蛇形换向轨迹、`.bmp` 半透明参考底图、`6×` 双排/三相微距行距卡尺（含**溶剂挥发钉扎干膜内环虚线**）、毛玻璃单滴悬停探针卡及黄金比例准周期去莫尔剂量密度热力图。
-- **04 · Derby `(Re, We, Z)` 无量纲相图与三策略评分卡（[`Viewport4Envelope.tsx`](src/components/Viewport4Envelope.tsx)、[`StrategyComparisonModal.tsx`](src/components/StrategyComparisonModal.tsx)、[`ConfocalMetrologyModal.tsx`](src/components/ConfocalMetrologyModal.tsx)）** — 绘制喷孔直径基准双对数可喷射稳态窗、动态识别行频瓶颈源（`TDM 波形时隙 / bpp 带宽 / 声腔阻尼`）、实时对比 `精细多趟 / 高速单趟 / 分区锁边混合` 三策略等胶量评分进度条，并提供共聚焦显微镜实测行距三轴正交调机处方单生成器。
+- **04 · 薄膜流平实验室、全链路总览与工程辅控抽屉（[`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx)、[`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx)、[`EngineeringDrawer.tsx`](src/components/drawer/EngineeringDrawer.tsx)、[`ConfocalMetrologyModal.tsx`](src/components/ConfocalMetrologyModal.tsx)）** — 2D/1D/Web3D 双尺度连续液膜流平工作室、三支柱总览卡片、五组折叠工程辅控抽屉（助跑斜坡、泊松压降、偏航对齐、点阵可辨识度标定、Clean-Room JSON 导入导出）与共聚焦显微镜实测行距调机处方单生成器。
 
 ---
 

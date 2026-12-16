@@ -10,6 +10,7 @@ import {
 } from '../utils/themeAndI18n';
 import {
   createWeb3DSceneHandles,
+  disposeWeb3DSceneHandles,
   stepWeb3DDropletRainFrame,
   syncWeb3DStaticSnapshot,
   type ColorMode3D,
@@ -116,8 +117,7 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
-      handles.controls.dispose();
-      handles.renderer.dispose();
+      disposeWeb3DSceneHandles(handles);
     };
   }, []);
 
@@ -192,7 +192,7 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] ojt-tabular">
           <span className="ojt-pill-sage px-2 py-0.5 font-mono">
             {singleRowMode
-              ? `1/${rows}R (${singleRowNpi}NPI·2×)`
+              ? `1/${rows}R (${singleRowNpi}NPI·${rows}×)`
               : `${rows}R (L=${snapshot.scale2.rowOffsetMm.toFixed(2)}mm·${snapshot.scale2.interRowArrivalLagMs.toFixed(0)}ms)`}{' '}
             · {phases}Φ
           </span>

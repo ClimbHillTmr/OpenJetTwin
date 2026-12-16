@@ -25,6 +25,7 @@ interface Viewport3DotMatrixProps {
   snapshot: CoupledTwinSnapshot;
   lang: Language;
   resolvedTheme: ResolvedTheme;
+  defaultViewMode?: DotMatrixViewMode;
   onPatchControls?: (patch: Partial<TwinControlState>) => void;
   onToggleAbcCompensation?: () => void;
   onOpenBmpModal?: () => void;
@@ -34,12 +35,13 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
   snapshot,
   lang,
   resolvedTheme,
+  defaultViewMode = 'overview',
   onPatchControls,
   onToggleAbcCompensation,
   onOpenBmpModal,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [viewMode, setViewMode] = useState<DotMatrixViewMode>('overview');
+  const [viewMode, setViewMode] = useState<DotMatrixViewMode>(defaultViewMode);
   const [loupeColorBy, setLoupeColorBy] = useState<LoupeColorBy>('row');
   const [showStageTrajectory, setShowStageTrajectory] = useState(true);
   const [showIdealGrid, setShowIdealGrid] = useState(true);
@@ -54,19 +56,26 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderDotMatrixCanvas({
-      canvas,
-      snapshot,
-      geom,
-      pal: getCanvasPalette(resolvedTheme),
-      isLight: resolvedTheme === 'light',
-      zh,
-      viewMode,
-      loupeColorBy,
-      showIdealGrid,
-      showStageTrajectory,
-      showBmpUnderlay,
-    });
+    const draw = () => {
+      renderDotMatrixCanvas({
+        canvas,
+        snapshot,
+        geom,
+        pal: getCanvasPalette(resolvedTheme),
+        isLight: resolvedTheme === 'light',
+        zh,
+        viewMode,
+        loupeColorBy,
+        showIdealGrid,
+        showStageTrajectory,
+        showBmpUnderlay,
+      });
+    };
+    draw();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => draw());
+    ro.observe(canvas);
+    return () => ro.disconnect();
   }, [
     geom,
     loupeColorBy,
