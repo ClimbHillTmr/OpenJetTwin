@@ -19,6 +19,11 @@ import type {
 import type { StageMotionWindowResult } from './stage.contract.ts';
 import type { SubstrateLayoutMode, SubstratePresetId } from './substrate.contract.ts';
 import type {
+  ImpactSpreadingDiagnostic,
+  LevelingPatchSizeMm,
+  LevelingSpectralField,
+} from './leveling.contract.ts';
+import type {
   JettingJob,
   StrategyTag,
   SwathPlanSpec,
@@ -185,6 +190,8 @@ export interface TwinControlState {
   bmpConfig?: BmpSimulationConfig;
   /** Optional imported `JettingJob` JSON replaying explicit per-pass `[tick, nozzle, level]` events */
   importedJob?: JettingJob;
+  /** Optional micro-patch FOV size [mm] for 2D thin-film leveling ROI (default 0.8 mm) */
+  levelingPatchSizeMm?: LevelingPatchSizeMm;
 }
 
 export interface CoupledTwinSnapshot {
@@ -202,6 +209,8 @@ export interface CoupledTwinSnapshot {
   triggerSync: TriggerSyncResult;
   metrology: MetrologyCalibrationReport;
   envelope: CapabilityEnvelope;
+  impactSpreading: ImpactSpreadingDiagnostic;
+  levelingField: LevelingSpectralField;
 }
 
 export interface StrategyBenchmarkRow {

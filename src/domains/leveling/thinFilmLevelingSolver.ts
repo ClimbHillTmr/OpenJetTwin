@@ -1,0 +1,1033 @@
+import type {
+  CrossSectionProfile,
+  EvaluateLevelingOptions,
+  FilmRegime,
+  LandedDropletPoint,
+  LevelingFrameResult,
+  LevelingPatchSizeMm,
+  LevelingSpectralField,
+  PrintheadPreset,
+  Scale1AcousticsResult,
+  SubstrateFieldGeometry,
+  TwinControlState,
+} from '../../contracts/index.ts';
+import { clamp } from '../sharedPrimitives.ts';
+import { dct2d, idct2d } from './fft2d.ts';
+
+const DEFAULT_GRID_N = 128;
+const DEFAULT_PIXELS = DEFAULT_GRID_N * DEFAULT_GRID_N;
+
+// Pre-allocated scratch buffers for N=128 zero-allocation scrubbing
+const SCRATCH_SPEC = new Float64Array(DEFAULT_PIXELS);
+const SCRATCH_FIELD = new Float64Array(DEFAULT_PIXELS);
+const SCRATCH_GRAD = new Float32Array(DEFAULT_PIXELS);
+
+function getScratchBufferPair(nPixels: number): {
+  spec: Float64Array;
+  field: Float64Array;
+  grad: Float32Array;
+} {
+  if (nPixels === DEFAULT_PIXELS) {
+    return { spec: SCRATCH_SPEC, field: SCRATCH_FIELD, grad: SCRATCH_GRAD };
+  }
+  return {
+    spec: new Float64Array(nPixels),
+    field: new Float64Array(nPixels),
+    grad: new Float32Array(nPixels),
+  };
+}
+
+function solveHalfTangent(volumeUm3: number, radiusUm: number): number {
+  if (volumeUm3 <= 1e-6 || radiusUm <= 1e-4) return 0;
+  const target = (6 * volumeUm3) / (Math.PI * radiusUm * radiusUm * radiusUm);
+  let u = target < 0.5 ? target / 3 : Math.cbrt(target);
+  for (let iter = 0; iter < 4; iter += 1) {
+    const f = u * (3 + u * u) - target;
+    const df = 3 + 3 * u * u;
+    u = Math.max(1e-7, u - f / df);
+  }
+  return u;
+}
+
+function findRoot(parent: Int32Array, x: number): number {
+  let root = x;
+  while (parent[root] !== root) {
+    root = parent[root];
+  }
+  let curr = x;
+  while (curr !== root) {
+    const next = parent[curr];
+    parent[curr] = root;
+    curr = next;
+  }
+  return root;
+}
+
+function unionRoots(
+  parent: Int32Array,
+  size: Int32Array,
+  a: number,
+  b: number
+): void {
+  const ra = findRoot(parent, a);
+  const rb = findRoot(parent, b);
+  if (ra === rb) return;
+  if (size[ra] < size[rb]) {
+    parent[ra] = rb;
+    size[rb] += size[ra];
+  } else {
+    parent[rb] = ra;
+    size[ra] += size[rb];
+  }
+}
+
+function computeOrchardCharacteristicMs(
+  hRefNm: number,
+  gammaMnM: number,
+  muMpaS: number,
+  nominalPitchUm: number
+): number {
+  if (hRefNm <= 1e-3 || nominalPitchUm <= 1e-3) return 0;
+  const gammaSI = Math.max(1e-3, gammaMnM * 1e-3);
+  const muSI = Math.max(1e-4, muMpaS * 1e-3);
+  const hRefSI = hRefNm * 1e-9;
+  const lambdaM = nominalPitchUm * 1e-6;
+  const k = (2 * Math.PI) / lambdaM;
+  const denom = gammaSI * hRefSI * hRefSI * hRefSI * k * k * k * k;
+  if (denom <= 1e-30) return 0;
+  return Math.min(1e9, ((3 * muSI) / denom) * 1000);
+}
+
+function buildEmptySpectralField(
+  patchSizeMm: LevelingPatchSizeMm,
+  gridN: number,
+  gammaMnM: number,
+  muMpaS: number,
+  pinningHalfLifeMs: number,
+  nonVolatileSolidsRatio: number,
+  finalEvapLossRatio: number
+): LevelingSpectralField {
+  const totalPixels = gridN * gridN;
+  const dxUm = (patchSizeMm * 1000) / gridN;
+  return {
+    gridN,
+    patchSizeMm,
+    dxUm,
+    h0Nm: new Float32Array(totalPixels),
+    clusterMask: new Uint8Array(totalPixels),
+    clusterIds: new Int32Array(totalPixels),
+    coalescedClusterCount: 0,
+    filmRegime: 'empty',
+    hRefNm: 0,
+    gammaMnM,
+    muMpaS,
+    pinningHalfLifeMs,
+    nonVolatileSolidsRatio,
+    finalEvapLossRatio,
+    characteristicLevelingTimeMs: 0,
+    coalescenceConnectivityPct: 0,
+    wettedCoveragePct: 0,
+    initialPvNm: 0,
+    depositedVolumeUm3: 0,
+    spectrumRe: new Float64Array(totalPixels),
+    k4Grid: new Float64Array(totalPixels),
+    clusterMeanNm: new Float64Array(1),
+    clusterTargetSumNm: new Float64Array(1),
+    clusterIsCoalesced: new Uint8Array(1),
+    clusterCount: 0,
+  };
+}
+
+function finalizeSpectralFieldFromClusters(params: {
+  gridN: number;
+  patchSizeMm: LevelingPatchSizeMm;
+  dxUm: number;
+  h0Nm: Float32Array;
+  clusterIds: Int32Array;
+  clusterIsCoalesced: Uint8Array;
+  clusterCount: number;
+  coalescedClusterCount: number;
+  coalescenceConnectivityPct: number;
+  gammaMnM: number;
+  muMpaS: number;
+  pinningHalfLifeMs: number;
+  nonVolatileSolidsRatio: number;
+  finalEvapLossRatio: number;
+  nominalPitchUm: number;
+}): LevelingSpectralField {
+  const {
+    gridN,
+    patchSizeMm,
+    dxUm,
+    h0Nm,
+    clusterIds,
+    clusterIsCoalesced,
+    clusterCount,
+    coalescedClusterCount,
+    coalescenceConnectivityPct,
+    gammaMnM,
+    muMpaS,
+    pinningHalfLifeMs,
+    nonVolatileSolidsRatio,
+    finalEvapLossRatio,
+    nominalPitchUm,
+  } = params;
+
+  const totalPixels = gridN * gridN;
+  const clusterMask = new Uint8Array(totalPixels);
+  const clusterCounts = new Int32Array(clusterCount + 1);
+  const clusterTargetSumNm = new Float64Array(clusterCount + 1);
+  const clusterMeanNm = new Float64Array(clusterCount + 1);
+
+  let wettedPixels = 0;
+  let coalescedPixels = 0;
+  let totalHeightSumNm = 0;
+  let coalescedHeightSumNm = 0;
+  let maxIsolatedNm = 0;
+  let minCoalescedNm = Infinity;
+  let maxCoalescedNm = -Infinity;
+
+  for (let i = 0; i < totalPixels; i += 1) {
+    const cid = clusterIds[i];
+    const h = h0Nm[i];
+    if (cid <= 0 || h <= 0) {
+      clusterIds[i] = 0;
+      clusterMask[i] = 0;
+      continue;
+    }
+    wettedPixels += 1;
+    totalHeightSumNm += h;
+    clusterCounts[cid] += 1;
+    clusterTargetSumNm[cid] += h;
+
+    if (clusterIsCoalesced[cid] === 1) {
+      clusterMask[i] = 2;
+      coalescedPixels += 1;
+      coalescedHeightSumNm += h;
+      if (h < minCoalescedNm) minCoalescedNm = h;
+      if (h > maxCoalescedNm) maxCoalescedNm = h;
+    } else {
+      clusterMask[i] = 1;
+      if (h > maxIsolatedNm) maxIsolatedNm = h;
+    }
+  }
+
+  for (let cid = 1; cid <= clusterCount; cid += 1) {
+    clusterMeanNm[cid] =
+      clusterCounts[cid] > 0 ? clusterTargetSumNm[cid] / clusterCounts[cid] : 0;
+  }
+
+  const dxAreaUm2 = dxUm * dxUm;
+  const depositedVolumeUm3 = totalHeightSumNm * 1e-3 * dxAreaUm2;
+  if (wettedPixels === 0 || depositedVolumeUm3 <= 1e-6) {
+    return buildEmptySpectralField(
+      patchSizeMm,
+      gridN,
+      gammaMnM,
+      muMpaS,
+      pinningHalfLifeMs,
+      nonVolatileSolidsRatio,
+      finalEvapLossRatio
+    );
+  }
+
+  const wettedCoveragePct = (wettedPixels / totalPixels) * 100;
+  const filmRegime: FilmRegime =
+    coalescenceConnectivityPct < 5 || coalescedClusterCount === 0
+      ? 'isolated_pinned_caps'
+      : wettedCoveragePct >= 85 && coalescenceConnectivityPct >= 85
+        ? 'continuous_film'
+        : 'partial_coalescence';
+
+  const hRefNm =
+    coalescedPixels > 0
+      ? coalescedHeightSumNm / coalescedPixels
+      : totalHeightSumNm / wettedPixels;
+
+  const initialPvNm =
+    filmRegime === 'isolated_pinned_caps'
+      ? maxIsolatedNm
+      : maxCoalescedNm >= minCoalescedNm
+        ? maxCoalescedNm - minCoalescedNm
+        : 0;
+
+  const characteristicLevelingTimeMs = computeOrchardCharacteristicMs(
+    hRefNm,
+    gammaMnM,
+    muMpaS,
+    nominalPitchUm
+  );
+
+  // Build smooth excess height field d0 = h0 - h_cluster_mean inside coalesced support, 0 outside
+  const d0 = new Float64Array(totalPixels);
+  if (coalescedPixels > 0) {
+    for (let i = 0; i < totalPixels; i += 1) {
+      if (clusterMask[i] === 2) {
+        d0[i] = h0Nm[i] - clusterMeanNm[clusterIds[i]];
+      }
+    }
+  }
+
+  const spectrumRe = new Float64Array(totalPixels);
+  if (coalescedPixels > 0) {
+    dct2d(d0, spectrumRe, gridN);
+  }
+
+  const k4Grid = new Float64Array(totalPixels);
+  const patchLenM = patchSizeMm * 1e-3;
+  const kxSq = new Float64Array(gridN);
+  for (let k = 0; k < gridN; k += 1) {
+    const kn = (Math.PI * k) / patchLenM;
+    kxSq[k] = kn * kn;
+  }
+  for (let ky = 0; ky < gridN; ky += 1) {
+    const ky2 = kxSq[ky];
+    const rowOff = ky * gridN;
+    for (let kx = 0; kx < gridN; kx += 1) {
+      const k2 = kxSq[kx] + ky2;
+      k4Grid[rowOff + kx] = k2 * k2;
+    }
+  }
+
+  return {
+    gridN,
+    patchSizeMm,
+    dxUm,
+    h0Nm,
+    clusterMask,
+    clusterIds,
+    coalescedClusterCount,
+    filmRegime,
+    hRefNm,
+    gammaMnM,
+    muMpaS,
+    pinningHalfLifeMs,
+    nonVolatileSolidsRatio,
+    finalEvapLossRatio,
+    characteristicLevelingTimeMs,
+    coalescenceConnectivityPct,
+    wettedCoveragePct,
+    initialPvNm,
+    depositedVolumeUm3,
+    spectrumRe,
+    k4Grid,
+    clusterMeanNm,
+    clusterTargetSumNm,
+    clusterIsCoalesced,
+    clusterCount,
+  };
+}
+
+/**
+ * Builds a spectral Orchard field directly from a 2D height map [nm] on `[0, L]^2`
+ * using the exact same reflective Neumann DCT-II & projection kernel as `buildLevelingSpectralField`.
+ * Useful for analytical thin-film validation and synthetic height-field experiments.
+ */
+export function buildLevelingSpectralFieldFromHeightMap(
+  heightMapNm: Float32Array | Float64Array,
+  options: {
+    patchSizeMm?: LevelingPatchSizeMm;
+    gammaMnM: number;
+    muMpaS: number;
+    pinningHalfLifeMs?: number;
+    nonVolatileSolidsRatio?: number;
+    finalEvapLossRatio?: number;
+    nominalPitchUm?: number;
+    gridN?: number;
+  }
+): LevelingSpectralField {
+  const gridN = options.gridN ?? DEFAULT_GRID_N;
+  const totalPixels = gridN * gridN;
+  if (heightMapNm.length !== totalPixels) {
+    throw new RangeError(
+      `Expected heightMapNm length ${totalPixels}, got ${heightMapNm.length}`
+    );
+  }
+  const patchSizeMm = options.patchSizeMm ?? 0.8;
+  const dxUm = (patchSizeMm * 1000) / gridN;
+  const gammaMnM = Math.max(1.0, options.gammaMnM);
+  const muMpaS = Math.max(0.1, options.muMpaS);
+  const pinningHalfLifeMs = Math.max(5, options.pinningHalfLifeMs ?? 200);
+  const nonVolatileSolidsRatio = clamp(options.nonVolatileSolidsRatio ?? 1.0, 0.05, 1.0);
+  const finalEvapLossRatio = clamp(options.finalEvapLossRatio ?? 0, 0, 0.94);
+  const nominalPitchUm = options.nominalPitchUm ?? 63.5;
+
+  const h0Nm = new Float32Array(totalPixels);
+  const clusterIds = new Int32Array(totalPixels);
+  let wettedCount = 0;
+
+  // 4-connected BFS labeling on h > 0 for general height maps
+  const queue = new Int32Array(totalPixels);
+  let clusterCount = 0;
+
+  for (let i = 0; i < totalPixels; i += 1) {
+    const h = heightMapNm[i];
+    h0Nm[i] = h > 0 ? h : 0;
+  }
+
+  for (let start = 0; start < totalPixels; start += 1) {
+    if (h0Nm[start] <= 0 || clusterIds[start] !== 0) continue;
+    clusterCount += 1;
+    let qHead = 0;
+    let qTail = 0;
+    queue[qTail++] = start;
+    clusterIds[start] = clusterCount;
+    wettedCount += 1;
+
+    while (qHead < qTail) {
+      const idx = queue[qHead++];
+      const ry = Math.floor(idx / gridN);
+      const cx = idx - ry * gridN;
+
+      if (cx > 0) {
+        const nb = idx - 1;
+        if (h0Nm[nb] > 0 && clusterIds[nb] === 0) {
+          clusterIds[nb] = clusterCount;
+          queue[qTail++] = nb;
+          wettedCount += 1;
+        }
+      }
+      if (cx + 1 < gridN) {
+        const nb = idx + 1;
+        if (h0Nm[nb] > 0 && clusterIds[nb] === 0) {
+          clusterIds[nb] = clusterCount;
+          queue[qTail++] = nb;
+          wettedCount += 1;
+        }
+      }
+      if (ry > 0) {
+        const nb = idx - gridN;
+        if (h0Nm[nb] > 0 && clusterIds[nb] === 0) {
+          clusterIds[nb] = clusterCount;
+          queue[qTail++] = nb;
+          wettedCount += 1;
+        }
+      }
+      if (ry + 1 < gridN) {
+        const nb = idx + gridN;
+        if (h0Nm[nb] > 0 && clusterIds[nb] === 0) {
+          clusterIds[nb] = clusterCount;
+          queue[qTail++] = nb;
+          wettedCount += 1;
+        }
+      }
+    }
+  }
+
+  if (wettedCount === 0) {
+    return buildEmptySpectralField(
+      patchSizeMm,
+      gridN,
+      gammaMnM,
+      muMpaS,
+      pinningHalfLifeMs,
+      nonVolatileSolidsRatio,
+      finalEvapLossRatio
+    );
+  }
+
+  const clusterIsCoalesced = new Uint8Array(clusterCount + 1);
+  for (let cid = 1; cid <= clusterCount; cid += 1) {
+    clusterIsCoalesced[cid] = 1;
+  }
+
+  return finalizeSpectralFieldFromClusters({
+    gridN,
+    patchSizeMm,
+    dxUm,
+    h0Nm,
+    clusterIds,
+    clusterIsCoalesced,
+    clusterCount,
+    coalescedClusterCount: clusterCount,
+    coalescenceConnectivityPct: 100,
+    gammaMnM,
+    muMpaS,
+    pinningHalfLifeMs,
+    nonVolatileSolidsRatio,
+    finalEvapLossRatio,
+    nominalPitchUm,
+  });
+}
+
+interface RoiDot {
+  cxUm: number;
+  cyUm: number;
+  rWetUm: number;
+  volUm3: number;
+}
+
+/**
+ * Deposits landed droplets onto a centered `128 x 128` micro-inspection patch using exact
+ * volume-conserving spherical-cap kernels, classifies isolated vs coalesced droplet clusters,
+ * and precomputes the reflective Neumann 2D DCT-II spectrum for fast interactive scrubbing.
+ */
+export function buildLevelingSpectralField(
+  dots: readonly LandedDropletPoint[],
+  preset: PrintheadPreset,
+  controls: TwinControlState,
+  substrate: SubstrateFieldGeometry,
+  scale1: Scale1AcousticsResult,
+  patchSizeMm?: LevelingPatchSizeMm
+): LevelingSpectralField {
+  const gridN = DEFAULT_GRID_N;
+  const totalPixels = gridN * gridN;
+  const resolvedPatchSizeMm: LevelingPatchSizeMm =
+    patchSizeMm ?? controls.levelingPatchSizeMm ?? 0.8;
+  const dxUm = (resolvedPatchSizeMm * 1000) / gridN;
+  const dxAreaUm2 = dxUm * dxUm;
+  const halfPatchUm = resolvedPatchSizeMm * 500;
+
+  const gammaMnM = Math.max(1.0, controls.surfaceTensionMnM);
+  const muMpaS = Math.max(0.1, scale1.effectiveViscosityMpaS || controls.viscosityMpaS);
+  const pinningHalfLifeMs = Math.max(5, substrate.pinningHalfLifeMs);
+  const nonVolatileSolidsRatio = substrate.nonVolatileSolidsRatio;
+  const activeConcurrencyRatio = clamp(controls.activeConcurrencyPct / 100, 0, 1);
+
+  const repVolPl = Math.max(0.2, scale1.mainDropVolumePl || 2.0);
+  const finalEvapLossRatio = clamp(
+    substrate.evaluateDropletWetting(repVolPl, { activeConcurrencyRatio })
+      .evaporationLossPct / 100,
+    0,
+    0.94
+  );
+
+  if (dots.length === 0) {
+    return buildEmptySpectralField(
+      resolvedPatchSizeMm,
+      gridN,
+      gammaMnM,
+      muMpaS,
+      pinningHalfLifeMs,
+      nonVolatileSolidsRatio,
+      finalEvapLossRatio
+    );
+  }
+
+  const roiDots: RoiDot[] = [];
+  let maxRWetUm = 1;
+  for (let i = 0; i < dots.length; i += 1) {
+    const d = dots[i];
+    if (d.volumePl <= 1e-5) continue;
+    const rWetUm =
+      d.footprintRadiusUm > 0.1
+        ? d.footprintRadiusUm
+        : substrate.evaluateDropletWetting(d.volumePl, { activeConcurrencyRatio })
+            .wetFootprintRadiusUm;
+    if (rWetUm <= 0.1) continue;
+    const cxUm = d.xMm * 1000;
+    const cyUm = d.yMm * 1000;
+    if (
+      cxUm + rWetUm < -halfPatchUm ||
+      cxUm - rWetUm > halfPatchUm ||
+      cyUm + rWetUm < -halfPatchUm ||
+      cyUm - rWetUm > halfPatchUm
+    ) {
+      continue;
+    }
+    roiDots.push({ cxUm, cyUm, rWetUm, volUm3: d.volumePl * 1000 });
+    if (rWetUm > maxRWetUm) maxRWetUm = rWetUm;
+  }
+
+  const m = roiDots.length;
+  if (m === 0) {
+    return buildEmptySpectralField(
+      resolvedPatchSizeMm,
+      gridN,
+      gammaMnM,
+      muMpaS,
+      pinningHalfLifeMs,
+      nonVolatileSolidsRatio,
+      finalEvapLossRatio
+    );
+  }
+
+  // O(M) spatial-hash Union-Find over geometric droplet footprint overlap (r_i + r_j)
+  const parent = new Int32Array(m);
+  const size = new Int32Array(m);
+  for (let i = 0; i < m; i += 1) {
+    parent[i] = i;
+    size[i] = 1;
+  }
+
+  const cellSizeUm = Math.max(10, 2 * maxRWetUm);
+  const buckets = new Map<number, number[]>();
+  const hashOffset = 2048;
+  for (let i = 0; i < m; i += 1) {
+    const dot = roiDots[i];
+    const gx = Math.floor((dot.cxUm + halfPatchUm) / cellSizeUm) + hashOffset;
+    const gy = Math.floor((dot.cyUm + halfPatchUm) / cellSizeUm) + hashOffset;
+    const key = gx * 8192 + gy;
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(i);
+    else buckets.set(key, [i]);
+  }
+
+  for (let i = 0; i < m; i += 1) {
+    const a = roiDots[i];
+    const gx = Math.floor((a.cxUm + halfPatchUm) / cellSizeUm) + hashOffset;
+    const gy = Math.floor((a.cyUm + halfPatchUm) / cellSizeUm) + hashOffset;
+
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = buckets.get((gx + dx) * 8192 + (gy + dy));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b += 1) {
+          const j = bucket[b];
+          if (j <= i) continue;
+          const bDot = roiDots[j];
+          const sumR = a.rWetUm + bDot.rWetUm;
+          const ddx = a.cxUm - bDot.cxUm;
+          const ddy = a.cyUm - bDot.cyUm;
+          if (ddx * ddx + ddy * ddy <= sumR * sumR) {
+            unionRoots(parent, size, i, j);
+          }
+        }
+      }
+    }
+  }
+
+  // Deposit volume-conserving spherical caps & bind each wetted pixel to its droplet cluster
+  const h0Nm = new Float32Array(totalPixels);
+  const pixelDotOwner = new Int32Array(totalPixels);
+  pixelDotOwner.fill(-1);
+
+  const stRow = new Int32Array(totalPixels);
+  const stCol = new Int32Array(totalPixels);
+  const stWeight = new Float64Array(totalPixels);
+
+  for (let i = 0; i < m; i += 1) {
+    const dot = roiDots[i];
+    const r = dot.rWetUm;
+    const r2 = r * r;
+    const u = solveHalfTangent(dot.volUm3, r);
+    const hApex = r * u;
+    const rSphere = (r * (1 + u * u)) / Math.max(1e-8, 2 * u);
+    const rsMinusH = rSphere - hApex;
+    const rSphere2 = rSphere * rSphere;
+
+    const c0 = Math.floor((dot.cxUm - r + halfPatchUm) / dxUm);
+    const c1 = Math.ceil((dot.cxUm + r + halfPatchUm) / dxUm);
+    const r0 = Math.floor((dot.cyUm - r + halfPatchUm) / dxUm);
+    const r1 = Math.ceil((dot.cyUm + r + halfPatchUm) / dxUm);
+
+    let count = 0;
+    let rawWeightSum = 0;
+
+    for (let ry = r0; ry <= r1; ry += 1) {
+      const py = -halfPatchUm + (ry + 0.5) * dxUm;
+      const dy = py - dot.cyUm;
+      const dy2 = dy * dy;
+      if (dy2 >= r2) continue;
+      const rowInBounds = ry >= 0 && ry < gridN;
+
+      for (let cxI = c0; cxI <= c1; cxI += 1) {
+        const px = -halfPatchUm + (cxI + 0.5) * dxUm;
+        const dx = px - dot.cxUm;
+        const dist2 = dx * dx + dy2;
+        if (dist2 < r2) {
+          const w = (r2 - dist2) / (rsMinusH + Math.sqrt(Math.max(0, rSphere2 - dist2)));
+          if (w > 0) {
+            rawWeightSum += w;
+            if (rowInBounds && cxI >= 0 && cxI < gridN) {
+              stRow[count] = ry;
+              stCol[count] = cxI;
+              stWeight[count] = w;
+              count += 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (rawWeightSum <= 0) {
+      // Sub-pixel fallback to nearest cell center
+      const nearCol = Math.floor((dot.cxUm + halfPatchUm) / dxUm);
+      const nearRow = Math.floor((dot.cyUm + halfPatchUm) / dxUm);
+      if (nearRow >= 0 && nearRow < gridN && nearCol >= 0 && nearCol < gridN) {
+        const idx = nearRow * gridN + nearCol;
+        h0Nm[idx] += (dot.volUm3 * 1000) / dxAreaUm2;
+        const prev = pixelDotOwner[idx];
+        if (prev < 0) pixelDotOwner[idx] = i;
+        else unionRoots(parent, size, prev, i);
+      }
+      continue;
+    }
+
+    const scaleNm = (dot.volUm3 * 1000) / (rawWeightSum * dxAreaUm2);
+    for (let k = 0; k < count; k += 1) {
+      const idx = stRow[k] * gridN + stCol[k];
+      h0Nm[idx] += stWeight[k] * scaleNm;
+      const prev = pixelDotOwner[idx];
+      if (prev < 0) pixelDotOwner[idx] = i;
+      else unionRoots(parent, size, prev, i);
+    }
+  }
+
+  // Remap active droplet roots to compact 1..clusterCount IDs
+  const rootToCid = new Int32Array(m);
+  let clusterCount = 0;
+  let coalescedClusterCount = 0;
+  let coalescedDots = 0;
+
+  for (let i = 0; i < m; i += 1) {
+    const root = findRoot(parent, i);
+    if (rootToCid[root] === 0) {
+      clusterCount += 1;
+      rootToCid[root] = clusterCount;
+      if (size[root] >= 2) {
+        coalescedClusterCount += 1;
+      }
+    }
+    if (size[root] >= 2) {
+      coalescedDots += 1;
+    }
+  }
+
+  const clusterIsCoalesced = new Uint8Array(clusterCount + 1);
+  for (let i = 0; i < m; i += 1) {
+    const root = findRoot(parent, i);
+    if (size[root] >= 2) {
+      clusterIsCoalesced[rootToCid[root]] = 1;
+    }
+  }
+
+  const clusterIds = new Int32Array(totalPixels);
+  for (let idx = 0; idx < totalPixels; idx += 1) {
+    const owner = pixelDotOwner[idx];
+    if (owner >= 0 && h0Nm[idx] > 0) {
+      clusterIds[idx] = rootToCid[findRoot(parent, owner)];
+    }
+  }
+
+  const coalescenceConnectivityPct = (coalescedDots / m) * 100;
+  const nominalPitchUm = 25400 / Math.max(1, preset.geometry.native_npi);
+
+  return finalizeSpectralFieldFromClusters({
+    gridN,
+    patchSizeMm: resolvedPatchSizeMm,
+    dxUm,
+    h0Nm,
+    clusterIds,
+    clusterIsCoalesced,
+    clusterCount,
+    coalescedClusterCount,
+    coalescenceConnectivityPct,
+    gammaMnM,
+    muMpaS,
+    pinningHalfLifeMs,
+    nonVolatileSolidsRatio,
+    finalEvapLossRatio,
+    nominalPitchUm,
+  });
+}
+
+/**
+ * Evaluates cached reflective spectral Orchard leveling, continuous evaporative shrinkage,
+ * and optional mass-conserving coffee-ring outward solute redistribution at time `tMs`.
+ */
+export function evaluateLevelingAtTime(
+  field: LevelingSpectralField,
+  tMs: number,
+  options?: EvaluateLevelingOptions
+): LevelingFrameResult {
+  const safeTMs = Math.max(0, tMs);
+  const dryCured = Boolean(options?.dryCured);
+  const coffeeRingRequested = Boolean(options?.coffeeRingEnabled);
+  const coffeeRingActive =
+    coffeeRingRequested &&
+    field.nonVolatileSolidsRatio < 0.98 &&
+    (dryCured || safeTMs > 0);
+
+  const gridN = field.gridN;
+  const totalPixels = gridN * gridN;
+  const wetHeightNm = new Float32Array(totalPixels);
+  const dryHeightNm = new Float32Array(totalPixels);
+
+  if (field.filmRegime === 'empty' || field.depositedVolumeUm3 <= 1e-6) {
+    return {
+      tMs: safeTMs,
+      isDryCured: dryCured,
+      coffeeRingEnabled: coffeeRingActive,
+      filmRegime: 'empty',
+      wetHeightNm,
+      dryHeightNm,
+      meanWetThicknessNm: 0,
+      meanDryThicknessNm: 0,
+      roughnessRaNm: 0,
+      peakToValleyNm: 0,
+      planarizationRatioPct: 0,
+      volumeConservationErrorPct: 0,
+      wettedCoveragePct: 0,
+      coalescenceConnectivityPct: 0,
+      characteristicLevelingTimeMs: 0,
+    };
+  }
+
+  const { spec: workSpec, field: workField, grad: gradBuf } =
+    getScratchBufferPair(totalPixels);
+
+  // Step 1: Evolve wet film height
+  if (
+    field.filmRegime === 'isolated_pinned_caps' ||
+    field.coalescedClusterCount === 0 ||
+    safeTMs <= 0
+  ) {
+    wetHeightNm.set(field.h0Nm);
+  } else {
+    const tEffMs =
+      field.nonVolatileSolidsRatio >= 0.9999
+        ? safeTMs
+        : field.pinningHalfLifeMs *
+          (1 - Math.exp(-safeTMs / Math.max(5, field.pinningHalfLifeMs)));
+    const gammaSI = Math.max(1e-3, field.gammaMnM * 1e-3);
+    const muSI = Math.max(1e-4, field.muMpaS * 1e-3);
+    const hRefSI = field.hRefNm * 1e-9;
+    const bOrchard = (gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI);
+    const bt = bOrchard * (tEffMs * 1e-3);
+
+    const { spectrumRe, k4Grid } = field;
+    if (bt > 0) {
+      const k4Cutoff = 40 / Math.max(1e-30, bt);
+      for (let i = 0; i < totalPixels; i += 1) {
+        const k4 = k4Grid[i];
+        workSpec[i] = k4 > k4Cutoff ? 0 : spectrumRe[i] * Math.exp(-bt * k4);
+      }
+    } else {
+      workSpec.set(spectrumRe);
+    }
+
+    idct2d(workSpec, workField, gridN);
+
+    const clusterRawSum = new Float64Array(field.clusterCount + 1);
+    const { h0Nm, clusterMask, clusterIds, clusterMeanNm, clusterTargetSumNm } = field;
+
+    for (let i = 0; i < totalPixels; i += 1) {
+      const mask = clusterMask[i];
+      if (mask === 1) {
+        wetHeightNm[i] = h0Nm[i];
+      } else if (mask === 2) {
+        const cid = clusterIds[i];
+        const raw = clusterMeanNm[cid] + workField[i];
+        const clamped = raw > 0 ? raw : 0;
+        workField[i] = clamped;
+        clusterRawSum[cid] += clamped;
+      }
+    }
+
+    const clusterScale = new Float64Array(field.clusterCount + 1);
+    for (let cid = 1; cid <= field.clusterCount; cid += 1) {
+      if (field.clusterIsCoalesced[cid] === 1) {
+        clusterScale[cid] =
+          clusterRawSum[cid] > 1e-12
+            ? clusterTargetSumNm[cid] / clusterRawSum[cid]
+            : 1.0;
+      }
+    }
+
+    for (let i = 0; i < totalPixels; i += 1) {
+      if (clusterMask[i] === 2) {
+        const cid = clusterIds[i];
+        wetHeightNm[i] = workField[i] * clusterScale[cid];
+      }
+    }
+  }
+
+  // Step 2: Continuous evaporation shrinkage + optional mass-conserving coffee-ring outward flow
+  const evapProgress = dryCured
+    ? 1.0
+    : safeTMs > 0
+      ? 1 - Math.exp(-safeTMs / Math.max(5, field.pinningHalfLifeMs))
+      : 0;
+  const fEvap = clamp(field.finalEvapLossRatio * evapProgress, 0, 0.98);
+  const dryScale = 1 - fEvap;
+
+  for (let i = 0; i < totalPixels; i += 1) {
+    dryHeightNm[i] = wetHeightNm[i] * dryScale;
+  }
+
+  if (coffeeRingActive) {
+    const solidsFactor = clamp((1 - field.nonVolatileSolidsRatio) / 0.5, 0.2, 1.0);
+    const alphaRing = clamp(0.15 * solidsFactor * evapProgress, 0, 0.15);
+    const { clusterIds, clusterCount } = field;
+
+    if (alphaRing > 1e-5 && clusterCount > 0) {
+      const clusterPool = new Float64Array(clusterCount + 1);
+      const clusterWeightSum = new Float64Array(clusterCount + 1);
+
+      for (let ry = 0; ry < gridN; ry += 1) {
+        const rowOff = ry * gridN;
+        for (let cx = 0; cx < gridN; cx += 1) {
+          const idx = rowOff + cx;
+          const cid = clusterIds[idx];
+          if (cid <= 0) {
+            gradBuf[idx] = 0;
+            continue;
+          }
+
+          const hL =
+            cx > 0 && clusterIds[idx - 1] === cid ? dryHeightNm[idx - 1] : 0;
+          const hR =
+            cx + 1 < gridN && clusterIds[idx + 1] === cid ? dryHeightNm[idx + 1] : 0;
+          const hU =
+            ry > 0 && clusterIds[idx - gridN] === cid ? dryHeightNm[idx - gridN] : 0;
+          const hD =
+            ry + 1 < gridN && clusterIds[idx + gridN] === cid
+              ? dryHeightNm[idx + gridN]
+              : 0;
+
+          const gx = hR - hL;
+          const gy = hD - hU;
+          const gMag = Math.hypot(gx, gy);
+          const weight = gMag * Math.sqrt(Math.max(0, gMag));
+          gradBuf[idx] = weight;
+          clusterPool[cid] += alphaRing * dryHeightNm[idx];
+          clusterWeightSum[cid] += weight;
+        }
+      }
+
+      const keepFrac = 1 - alphaRing;
+      for (let i = 0; i < totalPixels; i += 1) {
+        const cid = clusterIds[i];
+        if (cid <= 0) continue;
+        const wSum = clusterWeightSum[cid];
+        if (wSum > 1e-12) {
+          dryHeightNm[i] =
+            keepFrac * dryHeightNm[i] + clusterPool[cid] * (gradBuf[i] / wSum);
+        }
+      }
+    }
+  }
+
+  // Step 3: Film metrology & volume conservation checks
+  const dxAreaUm2 = field.dxUm * field.dxUm;
+  let wettedCount = 0;
+  let wetSumNm = 0;
+  let drySumNm = 0;
+  let coalescedCount = 0;
+  let minCoalescedNm = Infinity;
+  let maxCoalescedNm = -Infinity;
+  let maxIsolatedNm = 0;
+
+  for (let i = 0; i < totalPixels; i += 1) {
+    const mask = field.clusterMask[i];
+    if (mask <= 0) continue;
+    const hw = wetHeightNm[i];
+    const hd = dryHeightNm[i];
+    wettedCount += 1;
+    wetSumNm += hw;
+    drySumNm += hd;
+
+    if (mask === 2) {
+      coalescedCount += 1;
+      if (hw < minCoalescedNm) minCoalescedNm = hw;
+      if (hw > maxCoalescedNm) maxCoalescedNm = hw;
+    } else if (hw > maxIsolatedNm) {
+      maxIsolatedNm = hw;
+    }
+  }
+
+  const meanWetThicknessNm = wettedCount > 0 ? wetSumNm / wettedCount : 0;
+  const meanDryThicknessNm = wettedCount > 0 ? drySumNm / wettedCount : 0;
+
+  let absDevSumNm = 0;
+  for (let i = 0; i < totalPixels; i += 1) {
+    if (field.clusterMask[i] > 0) {
+      absDevSumNm += Math.abs(wetHeightNm[i] - meanWetThicknessNm);
+    }
+  }
+  const roughnessRaNm = wettedCount > 0 ? absDevSumNm / wettedCount : 0;
+
+  const peakToValleyNm =
+    field.filmRegime === 'isolated_pinned_caps'
+      ? maxIsolatedNm
+      : coalescedCount > 0 && maxCoalescedNm >= minCoalescedNm
+        ? maxCoalescedNm - minCoalescedNm
+        : 0;
+
+  const planarizationRatioPct =
+    field.filmRegime === 'isolated_pinned_caps' || field.initialPvNm <= 1e-6
+      ? 0
+      : clamp((1 - peakToValleyNm / field.initialPvNm) * 100, 0, 100);
+
+  const wetVolumeUm3 = wetSumNm * 1e-3 * dxAreaUm2;
+  const dryVolumeUm3 = drySumNm * 1e-3 * dxAreaUm2;
+  const expectedDryUm3 = field.depositedVolumeUm3 * dryScale;
+  const wetVolErrPct =
+    field.depositedVolumeUm3 > 1e-9
+      ? (Math.abs(wetVolumeUm3 - field.depositedVolumeUm3) /
+          field.depositedVolumeUm3) *
+        100
+      : 0;
+  const dryVolErrPct =
+    expectedDryUm3 > 1e-9
+      ? (Math.abs(dryVolumeUm3 - expectedDryUm3) / expectedDryUm3) * 100
+      : 0;
+  const volumeConservationErrorPct = Math.max(wetVolErrPct, dryVolErrPct);
+
+  return {
+    tMs: safeTMs,
+    isDryCured: dryCured,
+    coffeeRingEnabled: coffeeRingActive,
+    filmRegime: field.filmRegime,
+    wetHeightNm,
+    dryHeightNm,
+    meanWetThicknessNm,
+    meanDryThicknessNm,
+    roughnessRaNm,
+    peakToValleyNm,
+    planarizationRatioPct,
+    volumeConservationErrorPct,
+    wettedCoveragePct: field.wettedCoveragePct,
+    coalescenceConnectivityPct: field.coalescenceConnectivityPct,
+    characteristicLevelingTimeMs: field.characteristicLevelingTimeMs,
+  };
+}
+
+/**
+ * Extracts a 1D cross-section profile along X (fixed row `index`) or Y (fixed col `index`).
+ */
+export function extractCrossSection(
+  field: LevelingSpectralField,
+  frame: LevelingFrameResult,
+  axis: 'x' | 'y',
+  index: number
+): CrossSectionProfile {
+  const n = field.gridN;
+  const clampedIndex = clamp(Math.round(index), 0, n - 1);
+  const halfPatchUm = field.patchSizeMm * 500;
+  const dxUm = field.dxUm;
+
+  const coordUm = new Float32Array(n);
+  const h0Nm = new Float32Array(n);
+  const hWetNm = new Float32Array(n);
+  const hDryNm = new Float32Array(n);
+
+  if (axis === 'x') {
+    const rowOff = clampedIndex * n;
+    for (let c = 0; c < n; c += 1) {
+      coordUm[c] = -halfPatchUm + (c + 0.5) * dxUm;
+      const src = rowOff + c;
+      h0Nm[c] = field.h0Nm[src];
+      hWetNm[c] = frame.wetHeightNm[src];
+      hDryNm[c] = frame.dryHeightNm[src];
+    }
+  } else {
+    for (let r = 0; r < n; r += 1) {
+      coordUm[r] = -halfPatchUm + (r + 0.5) * dxUm;
+      const src = r * n + clampedIndex;
+      h0Nm[r] = field.h0Nm[src];
+      hWetNm[r] = frame.wetHeightNm[src];
+      hDryNm[r] = frame.dryHeightNm[src];
+    }
+  }
+
+  return {
+    axis,
+    index: clampedIndex,
+    coordUm,
+    h0Nm,
+    hWetNm,
+    hDryNm,
+  };
+}

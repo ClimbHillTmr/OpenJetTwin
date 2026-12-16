@@ -9,4 +9,5 @@ export * from './substrate.contract.ts';
 export * from './bmp.contract.ts';
 export * from './stage.contract.ts';
 export * from './trigger.contract.ts';
+export * from './leveling.contract.ts';
 export * from './metrology.contract.ts';

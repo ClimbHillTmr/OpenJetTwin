@@ -1,0 +1,496 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import test from 'node:test';
+import {
+  buildLevelingSpectralField,
+  buildLevelingSpectralFieldFromHeightMap,
+  dct2d,
+  evaluateImpactSpreading,
+  evaluateLevelingAtTime,
+  extractCrossSection,
+  idct2d,
+  solveCoupledTwin,
+} from '../src/domains/index.ts';
+
+const preset400 = JSON.parse(
+  fs.readFileSync(
+    new URL('../presets/generic_400npi_sharedwall_2pl.json', import.meta.url),
+    'utf8'
+  )
+);
+
+function createTestControls(preset, overrides = {}) {
+  return {
+    presetId: preset.preset_id,
+    strategy: 'hybrid_edge_lock',
+    substrateLayout: 'center_die',
+    driveVoltageV: preset.waveform.drive_voltage_v,
+    pulseWidthNs: preset.waveform.pulse_width_ns,
+    subpulsePeriodNs: preset.waveform.subpulse_period_ns,
+    dpd: 1,
+    bppMode: 2,
+    viscosityMpaS: preset.fluid.viscosity_mpa_s,
+    surfaceTensionMnM: preset.fluid.surface_tension_mn_m,
+    meniscusPressureMbar: preset.fluid.meniscus_pressure_mbar,
+    substratePresetId: 'low_angle_coated_glass',
+    contactAngleDeg: 8.0,
+    nonVolatileSolidsRatio: 1.0,
+    vaporShieldingEnabled: true,
+    waferBowUm: 0,
+    scanSpeedMmS: 120,
+    stageAccelMmS2: 2000,
+    baseStandoffMm: 1.0,
+    dryZoneSpanMm: 4.2,
+    idleLatencyS: 2.5,
+    activeConcurrencyPct: 40,
+    encoderXdpi: preset.geometry.encoder_xdpi,
+    rowMode: 'dual_row',
+    headYawDeg: 0,
+    rowTimingTrimUm: 0,
+    interRowVelocityDeltaPct: 0,
+    phaseIsolatedFiring: true,
+    abcPhaseCompensation: true,
+    moireFreeStepping: true,
+    ballisticFeedforward: true,
+    injectFaultNozzles: false,
+    levelingPatchSizeMm: 0.8,
+    ...overrides,
+  };
+}
+
+function assertAllFinite(arr, label) {
+  for (let i = 0; i < arr.length; i += 1) {
+    assert.ok(Number.isFinite(arr[i]), `${label}[${i}] must be finite, got ${arr[i]}`);
+  }
+}
+
+test('1. Radix-2 2D DCT-II / IDCT-II round-trip achieves < 1e-5 relative L2 error on 128x128 grid', () => {
+  const N = 128;
+  const input = new Float64Array(N * N);
+  const spectrum = new Float64Array(N * N);
+  const reconstructed = new Float64Array(N * N);
+
+  for (let y = 0; y < N; y += 1) {
+    for (let x = 0; x < N; x += 1) {
+      const u = (x + 0.5) / N;
+      const v = (y + 0.5) / N;
+      const gaussian = Math.exp(-((u - 0.37) ** 2 + (v - 0.61) ** 2) / 0.025);
+      input[y * N + x] =
+        320 +
+        95 * Math.cos(3 * Math.PI * u) * Math.cos(2 * Math.PI * v) +
+        45 * Math.sin(7 * Math.PI * u + 0.4) +
+        180 * gaussian;
+    }
+  }
+
+  dct2d(input, spectrum, N);
+  idct2d(spectrum, reconstructed, N);
+
+  let diffSq = 0;
+  let refSq = 0;
+  for (let i = 0; i < N * N; i += 1) {
+    const d = reconstructed[i] - input[i];
+    diffSq += d * d;
+    refSq += input[i] * input[i];
+  }
+  const relL2 = Math.sqrt(diffSq / refSq);
+  assert.ok(relL2 < 1e-5, `Expected DCT-II/IDCT-II relative L2 error < 1e-5, got ${relL2}`);
+});
+
+test('2. Analytical 1D Cosine-Ripple Orchard validation matches A * exp(-1) within < 2% at t = tau_Orchard', () => {
+  const N = 128;
+  const patchSizeMm = 0.8;
+  const patchLenM = patchSizeMm * 1e-3;
+  const hMeanNm = 500;
+  const ampNm = 100;
+  const modeM = 4;
+
+  const h0 = new Float32Array(N * N);
+  for (let y = 0; y < N; y += 1) {
+    for (let x = 0; x < N; x += 1) {
+      const xNorm = (x + 0.5) / N;
+      h0[y * N + x] = hMeanNm + ampNm * Math.cos(2 * Math.PI * modeM * xNorm);
+    }
+  }
+
+  const gammaMnM = 31.0;
+  const muMpaS = 4.5;
+  const lambdaM = patchLenM / modeM;
+  const lambdaUm = lambdaM * 1e6;
+
+  const field = buildLevelingSpectralFieldFromHeightMap(h0, {
+    patchSizeMm,
+    gammaMnM,
+    muMpaS,
+    nonVolatileSolidsRatio: 1.0,
+    pinningHalfLifeMs: 200,
+    finalEvapLossRatio: 0,
+    nominalPitchUm: lambdaUm,
+  });
+
+  const k = (2 * Math.PI * modeM) / patchLenM;
+  const gammaSI = gammaMnM * 1e-3;
+  const muSI = muMpaS * 1e-3;
+  const hRefSI = hMeanNm * 1e-9;
+  const tauOrchardMs = ((3 * muSI) / (gammaSI * Math.pow(hRefSI, 3) * Math.pow(k, 4))) * 1000;
+
+  assert.equal(field.filmRegime, 'continuous_film');
+  assert.ok(
+    Math.abs(field.characteristicLevelingTimeMs - tauOrchardMs) / tauOrchardMs < 0.002,
+    `Expected tau_Orchard ${tauOrchardMs.toFixed(3)} ms, got ${field.characteristicLevelingTimeMs.toFixed(3)} ms`
+  );
+
+  const frame = evaluateLevelingAtTime(field, tauOrchardMs);
+  const profile = extractCrossSection(field, frame, 'x', 64);
+
+  let minH = Infinity;
+  let maxH = -Infinity;
+  for (let i = 0; i < profile.hWetNm.length; i += 1) {
+    if (profile.hWetNm[i] < minH) minH = profile.hWetNm[i];
+    if (profile.hWetNm[i] > maxH) maxH = profile.hWetNm[i];
+  }
+  const numAmpNm = (maxH - minH) * 0.5;
+  const exactAmpNm = ampNm * Math.exp(-1);
+  const relErr = Math.abs(numAmpNm - exactAmpNm) / exactAmpNm;
+
+  assert.ok(
+    relErr < 0.02,
+    `Expected analytical Orchard amplitude ${exactAmpNm.toFixed(3)} nm within < 2%, got ${numAmpNm.toFixed(3)} nm (relErr=${(relErr * 100).toFixed(4)}%)`
+  );
+  assert.ok(frame.volumeConservationErrorPct < 0.1);
+
+  // Also validate 2D separable mode (m_x = 2, m_y = 3) matches exact Orchard decay
+  const h02d = new Float32Array(N * N);
+  for (let y = 0; y < N; y += 1) {
+    const yNorm = (y + 0.5) / N;
+    for (let x = 0; x < N; x += 1) {
+      const xNorm = (x + 0.5) / N;
+      h02d[y * N + x] =
+        hMeanNm + ampNm * Math.cos(2 * Math.PI * 2 * xNorm) * Math.cos(2 * Math.PI * 3 * yNorm);
+    }
+  }
+  const field2d = buildLevelingSpectralFieldFromHeightMap(h02d, {
+    patchSizeMm,
+    gammaMnM,
+    muMpaS,
+    nonVolatileSolidsRatio: 1.0,
+    pinningHalfLifeMs: 200,
+    finalEvapLossRatio: 0,
+    nominalPitchUm: lambdaUm,
+  });
+  const kx2 = (2 * Math.PI * 2) / patchLenM;
+  const ky3 = (2 * Math.PI * 3) / patchLenM;
+  const k2dSq = kx2 * kx2 + ky3 * ky3;
+  const tau2dMs = ((3 * muSI) / (gammaSI * Math.pow(hRefSI, 3) * k2dSq * k2dSq)) * 1000;
+  const frame2d = evaluateLevelingAtTime(field2d, tau2dMs);
+  let min2d = Infinity;
+  let max2d = -Infinity;
+  for (let i = 0; i < frame2d.wetHeightNm.length; i += 1) {
+    if (frame2d.wetHeightNm[i] < min2d) min2d = frame2d.wetHeightNm[i];
+    if (frame2d.wetHeightNm[i] > max2d) max2d = frame2d.wetHeightNm[i];
+  }
+  const amp2d = (max2d - min2d) * 0.5;
+  const relErr2d = Math.abs(amp2d - exactAmpNm) / exactAmpNm;
+  assert.ok(relErr2d < 0.02, `Expected 2D Orchard error < 2%, got ${(relErr2d * 100).toFixed(4)}%`);
+});
+
+test('3. Volume conservation (< 0.5%) across all regimes and with coffee-ring on plasma_primed_wafer', () => {
+  const scenarios = [
+    {
+      label: 'isolated_pinned_caps',
+      overrides: {
+        strategy: 'fast_singlepass',
+        bppMode: 1,
+        dpd: 1,
+        substratePresetId: 'high_dome_glass',
+        contactAngleDeg: 32.0,
+        nonVolatileSolidsRatio: 1.0,
+      },
+      coffeeRing: false,
+    },
+    {
+      label: 'continuous_film',
+      overrides: {
+        strategy: 'fine_multipass',
+        bppMode: 1,
+        dpd: 1,
+        substratePresetId: 'low_angle_coated_glass',
+        contactAngleDeg: 8.0,
+        nonVolatileSolidsRatio: 1.0,
+      },
+      coffeeRing: false,
+    },
+    {
+      label: 'plasma_primed_wafer_coffee_ring',
+      overrides: {
+        strategy: 'hybrid_edge_lock',
+        bppMode: 2,
+        dpd: 2,
+        substratePresetId: 'plasma_primed_wafer',
+        contactAngleDeg: 2.0,
+        nonVolatileSolidsRatio: 0.5,
+      },
+      coffeeRing: true,
+    },
+  ];
+
+  for (const sc of scenarios) {
+    const snap = solveCoupledTwin(preset400, createTestControls(preset400, sc.overrides));
+    const field = snap.levelingField;
+    assert.ok(field.depositedVolumeUm3 > 0, `${sc.label} must have positive deposited volume`);
+
+    for (const tMs of [0, 50, 500, 2000]) {
+      const frame = evaluateLevelingAtTime(field, tMs, {
+        coffeeRingEnabled: sc.coffeeRing,
+      });
+      assert.ok(
+        frame.volumeConservationErrorPct < 0.5,
+        `${sc.label} at t=${tMs}ms exceeded 0.5% volume error: ${frame.volumeConservationErrorPct.toFixed(4)}%`
+      );
+      assertAllFinite(frame.wetHeightNm, `${sc.label}.wetHeightNm`);
+      assertAllFinite(frame.dryHeightNm, `${sc.label}.dryHeightNm`);
+    }
+
+    if (sc.coffeeRing) {
+      const noRing = evaluateLevelingAtTime(field, 2000, {
+        coffeeRingEnabled: false,
+        dryCured: true,
+      });
+      const withRing = evaluateLevelingAtTime(field, 2000, {
+        coffeeRingEnabled: true,
+        dryCured: true,
+      });
+      assert.equal(withRing.isDryCured, true);
+      assert.equal(withRing.coffeeRingEnabled, true);
+      assert.ok(withRing.volumeConservationErrorPct < 0.5);
+      // Coffee-ring shifts solute outward inside wetted regions so peak dry height changes
+      let maxDiff = 0;
+      for (let i = 0; i < withRing.dryHeightNm.length; i += 1) {
+        maxDiff = Math.max(maxDiff, Math.abs(withRing.dryHeightNm[i] - noRing.dryHeightNm[i]));
+      }
+      assert.ok(maxDiff > 1.0, 'Coffee-ring modulation should visibly redistribute volatile solute');
+    }
+  }
+});
+
+test('4. Isolated hydrophobic dome protection (Review Focus #1): high_dome_glass (32 deg, dpd=1) stays pinned with 0% planarization and 0 nm dry gaps', () => {
+  const snap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'fast_singlepass',
+      bppMode: 1,
+      dpd: 1,
+      substratePresetId: 'high_dome_glass',
+      contactAngleDeg: 32.0,
+      nonVolatileSolidsRatio: 1.0,
+    })
+  );
+
+  const field = snap.levelingField;
+  assert.equal(field.filmRegime, 'isolated_pinned_caps');
+  assert.ok(field.coalescenceConnectivityPct < 5);
+
+  const frame2000 = evaluateLevelingAtTime(field, 2000);
+  assert.equal(frame2000.filmRegime, 'isolated_pinned_caps');
+  assert.equal(frame2000.planarizationRatioPct, 0);
+
+  let dryCount = 0;
+  for (let i = 0; i < field.h0Nm.length; i += 1) {
+    if (field.h0Nm[i] === 0) {
+      dryCount += 1;
+      assert.equal(
+        frame2000.wetHeightNm[i],
+        0,
+        `Dry pixel ${i} melted to ${frame2000.wetHeightNm[i]} nm`
+      );
+      assert.equal(
+        frame2000.dryHeightNm[i],
+        0,
+        `Dry pixel ${i} dry film non-zero: ${frame2000.dryHeightNm[i]} nm`
+      );
+    } else {
+      assert.ok(
+        Math.abs(frame2000.wetHeightNm[i] - field.h0Nm[i]) < 1e-4,
+        'Isolated pinned cap height must remain unmelted'
+      );
+    }
+  }
+  assert.ok(dryCount > 1000, 'Expected substantial dry gap area between isolated hydrophobic domes');
+});
+
+test('5. Coalesced hydrophilic monotonic planarization on low_angle_coated_glass (8 deg, solids=1.0)', () => {
+  for (const cfg of [
+    { strategy: 'fine_multipass', bppMode: 1, dpd: 1 },
+    { strategy: 'fast_singlepass', bppMode: 2, dpd: 3 },
+  ]) {
+    const snap = solveCoupledTwin(
+      preset400,
+      createTestControls(preset400, {
+        ...cfg,
+        substratePresetId: 'low_angle_coated_glass',
+        contactAngleDeg: 8.0,
+        nonVolatileSolidsRatio: 1.0,
+      })
+    );
+    const field = snap.levelingField;
+    assert.ok(
+      field.coalescenceConnectivityPct > 50,
+      `Expected coalescenceConnectivityPct > 50% for ${cfg.strategy}, got ${field.coalescenceConnectivityPct}`
+    );
+
+    const frame0 = evaluateLevelingAtTime(field, 0);
+    const frame50 = evaluateLevelingAtTime(field, 50);
+    const frame500 = evaluateLevelingAtTime(field, 500);
+    const frame2000 = evaluateLevelingAtTime(field, 2000);
+
+    assert.ok(
+      frame500.peakToValleyNm < frame50.peakToValleyNm &&
+        frame50.peakToValleyNm < frame0.peakToValleyNm,
+      `Expected monotonic PV decay for ${cfg.strategy}: PV(0)=${frame0.peakToValleyNm.toFixed(1)}, PV(50)=${frame50.peakToValleyNm.toFixed(1)}, PV(500)=${frame500.peakToValleyNm.toFixed(1)}`
+    );
+    assert.ok(
+      frame2000.planarizationRatioPct > 40,
+      `Expected planarizationRatioPct(2000ms) > 40%, got ${frame2000.planarizationRatioPct.toFixed(1)}%`
+    );
+
+    const profY = extractCrossSection(field, frame2000, 'y', 64);
+    assert.equal(profY.coordUm.length, 128);
+    assertAllFinite(profY.h0Nm, 'profY.h0Nm');
+    assertAllFinite(profY.hWetNm, 'profY.hWetNm');
+    assertAllFinite(profY.hDryNm, 'profY.hDryNm');
+  }
+});
+
+test('6. Empty / non-jetting field safety (Review Focus #5): zero NaNs, filmRegime=empty, volumeError=0', () => {
+  const airSnap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      meniscusPressureMbar: -85,
+    })
+  );
+  assert.equal(airSnap.scale1.isJetting, false);
+  assert.equal(airSnap.scale4.dots.length, 0);
+  assert.equal(airSnap.levelingField.filmRegime, 'empty');
+
+  const directEmpty = buildLevelingSpectralField(
+    [],
+    preset400,
+    airSnap.controls,
+    airSnap.substrate,
+    airSnap.scale1
+  );
+  assert.equal(directEmpty.filmRegime, 'empty');
+  assert.equal(directEmpty.depositedVolumeUm3, 0);
+  assert.equal(directEmpty.coalescedClusterCount, 0);
+
+  const emptyFrame = evaluateLevelingAtTime(directEmpty, 500, { coffeeRingEnabled: true });
+  assert.equal(emptyFrame.filmRegime, 'empty');
+  assert.equal(emptyFrame.volumeConservationErrorPct, 0);
+  assert.equal(emptyFrame.planarizationRatioPct, 0);
+  assert.equal(emptyFrame.peakToValleyNm, 0);
+  assert.equal(emptyFrame.meanWetThicknessNm, 0);
+  assert.equal(emptyFrame.meanDryThicknessNm, 0);
+  assertAllFinite(emptyFrame.wetHeightNm, 'emptyFrame.wetHeightNm');
+  assertAllFinite(emptyFrame.dryHeightNm, 'emptyFrame.dryHeightNm');
+
+  for (const val of [
+    airSnap.impactSpreading.weImp,
+    airSnap.impactSpreading.reImp,
+    airSnap.impactSpreading.kSplash,
+    airSnap.impactSpreading.betaMax,
+    airSnap.impactSpreading.rMaxUm,
+    airSnap.impactSpreading.rEqUm,
+    airSnap.impactSpreading.tauImpactMs,
+    airSnap.impactSpreading.tauSpreadMs,
+  ]) {
+    assert.ok(Number.isFinite(val), `Expected finite impactSpreading metric, got ${val}`);
+  }
+});
+
+test('7. Impact spreading diagnostics & interactive performance budget (<15ms cold, <=4ms warmed scrubbing)', () => {
+  const spreadNormal = evaluateImpactSpreading(2.5, 5.5, 1040, 4.5, 31.0, 8.0);
+  assert.ok(spreadNormal.weImp > 5 && spreadNormal.reImp > 5);
+  assert.equal(spreadNormal.isImpactSplash, false);
+  assert.ok(spreadNormal.betaMax >= 1.0);
+  assert.ok(spreadNormal.rEqUm > 20 && spreadNormal.tauSpreadMs > spreadNormal.tauImpactMs);
+  assert.ok(spreadNormal.curve.length >= 16);
+
+  const spreadOverdrive = evaluateImpactSpreading(24.0, 22.0, 1120, 3.0, 28.0, 18.0);
+  assert.ok(spreadOverdrive.kSplash >= 57.7);
+  assert.equal(spreadOverdrive.isImpactSplash, true);
+
+  const controls = createTestControls(preset400, {
+    strategy: 'fine_multipass',
+    bppMode: 1,
+    dpd: 1,
+    substratePresetId: 'low_angle_coated_glass',
+    contactAngleDeg: 8.0,
+  });
+  const snap = solveCoupledTwin(preset400, controls);
+
+  const coldT0 = performance.now();
+  const coldFrame = evaluateLevelingAtTime(snap.levelingField, 250);
+  const coldMs = performance.now() - coldT0;
+  assert.equal(coldFrame.filmRegime, 'continuous_film');
+  assert.ok(coldMs < 15.0, `Expected cold evaluateLevelingAtTime < 15 ms, got ${coldMs.toFixed(3)} ms`);
+
+  // Patch size selector via controls.levelingPatchSizeMm (0.5 / 0.8 / 1.6 mm)
+  for (const patchMm of [0.5, 0.8, 1.6]) {
+    const patchSnap = solveCoupledTwin(
+      preset400,
+      createTestControls(preset400, {
+        strategy: 'hybrid_edge_lock',
+        bppMode: 2,
+        dpd: 2,
+        substratePresetId: 'low_angle_coated_glass',
+        contactAngleDeg: 8.0,
+        levelingPatchSizeMm: patchMm,
+      })
+    );
+    assert.equal(patchSnap.levelingField.patchSizeMm, patchMm);
+    assert.ok(Math.abs(patchSnap.levelingField.dxUm - (patchMm * 1000) / 128) < 1e-9);
+  }
+
+  // Warmed median budgets
+  const evalTimes = [];
+  const buildTimes = [];
+  const solveTimes = [];
+  for (let i = 0; i < 21; i += 1) {
+    const te0 = performance.now();
+    evaluateLevelingAtTime(snap.levelingField, 50 + i * 75);
+    evalTimes.push(performance.now() - te0);
+
+    const tb0 = performance.now();
+    buildLevelingSpectralField(
+      snap.scale4.dots,
+      preset400,
+      controls,
+      snap.substrate,
+      snap.scale1,
+      0.8
+    );
+    buildTimes.push(performance.now() - tb0);
+
+    const ts0 = performance.now();
+    solveCoupledTwin(preset400, controls);
+    solveTimes.push(performance.now() - ts0);
+  }
+  evalTimes.sort((a, b) => a - b);
+  buildTimes.sort((a, b) => a - b);
+  solveTimes.sort((a, b) => a - b);
+  const evalMedianMs = evalTimes[Math.floor(evalTimes.length / 2)];
+  const buildMedianMs = buildTimes[Math.floor(buildTimes.length / 2)];
+  const solveMedianMs = solveTimes[Math.floor(solveTimes.length / 2)];
+  assert.ok(
+    evalMedianMs <= 4.0,
+    `Expected warmed evaluateLevelingAtTime median <= 4 ms, got ${evalMedianMs.toFixed(3)} ms`
+  );
+  assert.ok(
+    buildMedianMs <= 12.0,
+    `Expected buildLevelingSpectralField median <= 12 ms, got ${buildMedianMs.toFixed(3)} ms`
+  );
+  assert.ok(
+    solveMedianMs <= 15.0,
+    `Expected solveCoupledTwin median <= 15 ms, got ${solveMedianMs.toFixed(3)} ms`
+  );
+});

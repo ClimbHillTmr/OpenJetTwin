@@ -29,6 +29,18 @@ import {
   runThreeStrategyBenchmarkWithSolver,
 } from './benchmarkAndExport.ts';
 import {
+  buildLevelingSpectralField,
+  buildLevelingSpectralFieldFromHeightMap,
+  dct1d,
+  dct2d,
+  evaluateImpactSpreading,
+  evaluateLevelingAtTime,
+  extractCrossSection,
+  fft1dRadix2,
+  idct1d,
+  idct2d,
+} from './leveling/index.ts';
+import {
   buildClosedLoopLockPatch,
   buildCollinearZeroInput,
   buildConfocalPrescriptionPayload,
@@ -87,6 +99,8 @@ export {
   buildCollinearZeroInput,
   buildConfocalPrescriptionPayload,
   buildJettingJobExport,
+  buildLevelingSpectralField,
+  buildLevelingSpectralFieldFromHeightMap,
   buildReproduceDefectPatch,
   buildStageTrajectoryProfile,
   clamp,
@@ -97,14 +111,22 @@ export {
   computeDerbyMaxWeber,
   computeSphericalCapFootprintUm,
   computeSphericalCapWetRadiusUm,
+  dct1d,
+  dct2d,
   deterministicHash,
   ELECTRONIC_TRIGGER_DELAY_US,
   evaluateCapabilityEnvelope,
+  evaluateImpactSpreading,
+  evaluateLevelingAtTime,
   evaluateSubstrateDropletWetting,
   extractConfocalContext,
+  extractCrossSection,
+  fft1dRadix2,
   getSubstrateGeometry,
   getSubstratePresetById,
   GOLDEN_RATIO_CONJUGATE,
+  idct1d,
+  idct2d,
   integrateDropletBallistics,
   LIST_SUBSTRATE_PRESETS,
   mapBmpPixelToDpd,
@@ -239,6 +261,24 @@ export function solveCoupledTwin(
     triggerSync
   );
 
+  const impactSpreading = evaluateImpactSpreading(
+    scale1.isJetting ? scale1.mainDropVolumePl : 0,
+    scale4.impactVelocityMS,
+    preset.fluid.density_kg_m3,
+    scale1.effectiveViscosityMpaS,
+    controls.surfaceTensionMnM,
+    substrate.contactAngleDeg
+  );
+
+  const levelingField = buildLevelingSpectralField(
+    scale4.dots,
+    preset,
+    controls,
+    substrate,
+    scale1,
+    controls.levelingPatchSizeMm
+  );
+
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   return {
@@ -256,6 +296,8 @@ export function solveCoupledTwin(
     triggerSync,
     metrology,
     envelope,
+    impactSpreading,
+    levelingField,
   };
 }
 
