@@ -20,7 +20,7 @@
 
 ### Overview
 
-**`OpenJetTwin`** (`v0.2.0`) is a clean-room open-source, browser-native (`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` morphing liquid film) forward-physics and inverse-metrology digital twin for multi-nozzle piezoelectric inkjet printheads, independent substrate wetting & capillary leveling, and linear-motor motion stages.
+**`OpenJetTwin`** (`v0.3.0`) is a clean-room open-source, browser-native (`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` morphing liquid film) forward-physics and inverse-metrology digital twin for multi-nozzle piezoelectric inkjet printheads, independent substrate wetting & capillary leveling, and linear-motor motion stages.
 
 Structured around a **Three-Pillar Causal Studio** (**`1 Jetting` → `2 Print Plan` → `3 Land·Spread·Level`**) plus a one-click **`Overview`** strip and a collapsible 5-accordion **`Engineering Drawer`**, the workspace keeps first-screen controls down to **~6 core parameters per active stage** while executing a **Seven-Domain Orthogonal DAG + 2D Spectral Orchard Leveling Engine** (`src/contracts/` + `src/domains/{substrate, planner, printhead, stage, trigger, ballistics, leveling, metrology}`) entirely in browser RAM (`<= 15 ms` full coupled solve + spectral build; `<= 4 ms` per `0–2000 ms` leveling time scrub) with zero backend or external CDN dependencies.
 
@@ -186,7 +186,7 @@ npm run dev
 @software{openjettwin2026,
   author       = {{OpenJetTwin Contributors}},
   title        = {{OpenJetTwin: Clean-Room Three-Pillar Multi-Scale Web3D Digital Twin for Industrial Piezoelectric Inkjet Printheads}},
-  version      = {0.2.0},
+  version      = {0.3.0},
   year         = {2026},
   publisher    = {GitHub},
   url          = {https://github.com/ClimbHillTmr/OpenJetTwin}

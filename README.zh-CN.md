@@ -20,7 +20,7 @@
 
 ### 项目定位与因果三支柱设计
 
-**`OpenJetTwin`** (`v0.2.0`) 是一套 `100%` 厂商中立、零商业保密（Zero-NDA）载荷、纯浏览器原生运行（`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` 实时变形连续液膜）的多喷嘴压电喷墨与运动机台实时正向物理暨逆向计量数字孪生平台。
+**`OpenJetTwin`** (`v0.3.0`) 是一套 `100%` 厂商中立、零商业保密（Zero-NDA）载荷、纯浏览器原生运行（`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` 实时变形连续液膜）的多喷嘴压电喷墨与运动机台实时正向物理暨逆向计量数字孪生平台。
 
 界面围绕喷墨制造的天然物理因果链组织为**三支柱因果工作室**（**`1 出墨` → `2 打印方案` → `3 落点·铺展·流平`**），配合一键切换的**`总览 (Pipeline Overview)`**及默认收起的五组折叠**`工程辅控抽屉`**，将首屏控制项收敛至**每阶段 ~6 个核心参数**；底层在浏览器内存中完整执行**七域正交有向无环图（DAG）+ 二维反射谱 Orchard 薄膜流平求解器**（`src/contracts/` + `src/domains/{substrate, planner, printhead, stage, trigger, ballistics, leveling, metrology}`），单次全链路耦合求解与 `128 × 128` 谱构建耗时 **`<= 15 ms`**，`0–2000 ms` 流平时间轴交互拖动耗时 **`<= 4 ms`**，零后端服务器与外部 CDN 依赖。
 
@@ -186,7 +186,7 @@ npm run dev
 @software{openjettwin2026,
   author       = {{OpenJetTwin Contributors}},
   title        = {{OpenJetTwin: Clean-Room Three-Pillar Multi-Scale Web3D Digital Twin for Industrial Piezoelectric Inkjet Printheads}},
-  version      = {0.2.0},
+  version      = {0.3.0},
   year         = {2026},
   publisher    = {GitHub},
   url          = {https://github.com/ClimbHillTmr/OpenJetTwin}

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_SLUG="ClimbHillTmr/OpenJetTwin"
-DESCRIPTION="Clean-room open-source 60 FPS seven-domain Web3D digital twin for piezo inkjet printheads, substrate wetting & motion stages · 压电喷墨与机台七域物理数字孪生"
+DESCRIPTION="Clean-room open-source Web3D digital twin for piezo inkjet printing: Jetting, Swath Planning & 2D Spectral Orchard Thin-Film Leveling · 压电喷墨三支柱因果物理数字孪生（出墨·打印方案·落点铺展流平）"
 
 HOMEPAGE="$(gh api "repos/${REPO_SLUG}/pages" --jq '.html_url' 2>/dev/null || echo "https://climbhilltmr.github.io/OpenJetTwin/")"
 
@@ -17,6 +17,8 @@ gh repo edit "$REPO_SLUG" \
   --add-topic "web3d" \
   --add-topic "threejs" \
   --add-topic "droplet-dynamics" \
+  --add-topic "thin-film-leveling" \
+  --add-topic "capillary-leveling" \
   --add-topic "nanoimprint-lithography" \
   --add-topic "planarization" \
   --add-topic "computational-physics" \

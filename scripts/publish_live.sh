@@ -21,7 +21,7 @@ echo "📦 [3/6] 检查或创建 GitHub 公开开源仓库 (${REPO_SLUG})..."
 if ! gh repo view "$REPO_SLUG" >/dev/null 2>&1; then
   gh repo create "$REPO_SLUG" \
     --public \
-    --description "Clean-room open-source 60 FPS seven-domain Web3D digital twin for piezo inkjet printheads, substrate wetting & motion stages · 压电喷墨与机台七域物理数字孪生"
+    --description "Clean-room open-source Web3D digital twin for piezo inkjet printing: Jetting, Swath Planning & 2D Spectral Orchard Thin-Film Leveling · 压电喷墨三支柱因果物理数字孪生（出墨·打印方案·落点铺展流平）"
   echo "已成功创建远端公开仓库 ${REPO_SLUG}。"
 else
   echo "远端仓库 ${REPO_SLUG} 已存在。"
