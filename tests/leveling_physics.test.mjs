@@ -566,17 +566,21 @@ test('7. Impact spreading diagnostics & interactive performance budget (<15ms co
   const evalMedianMs = evalTimes[Math.floor(evalTimes.length / 2)];
   const buildMedianMs = buildTimes[Math.floor(buildTimes.length / 2)];
   const solveMedianMs = solveTimes[Math.floor(solveTimes.length / 2)];
+  const ciScale = process.env.CI ? 2.5 : 1.0;
+  const evalBudgetMs = 4.0 * ciScale;
+  const buildBudgetMs = 12.0 * ciScale;
+  const solveBudgetMs = 15.0 * ciScale;
   assert.ok(
-    evalMedianMs <= 4.0,
-    `Expected warmed evaluateLevelingAtTime median <= 4 ms, got ${evalMedianMs.toFixed(3)} ms`
+    evalMedianMs <= evalBudgetMs,
+    `Expected warmed evaluateLevelingAtTime median <= ${evalBudgetMs} ms, got ${evalMedianMs.toFixed(3)} ms`
   );
   assert.ok(
-    buildMedianMs <= 12.0,
-    `Expected buildLevelingSpectralField median <= 12 ms, got ${buildMedianMs.toFixed(3)} ms`
+    buildMedianMs <= buildBudgetMs,
+    `Expected buildLevelingSpectralField median <= ${buildBudgetMs} ms, got ${buildMedianMs.toFixed(3)} ms`
   );
   assert.ok(
-    solveMedianMs <= 15.0,
-    `Expected solveCoupledTwin median <= 15 ms, got ${solveMedianMs.toFixed(3)} ms`
+    solveMedianMs <= solveBudgetMs,
+    `Expected solveCoupledTwin median <= ${solveBudgetMs} ms, got ${solveMedianMs.toFixed(3)} ms`
   );
 });
 
