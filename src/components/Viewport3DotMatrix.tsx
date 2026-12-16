@@ -113,7 +113,9 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
             03
           </span>
           <div>
-            <div className="ojt-eyebrow">µm–mm · STAGE RAMP TRACK, YAW SPLIT &amp; FOOTPRINTS</div>
+            <div className="ojt-eyebrow">
+              <span className="normal-case">µm–mm</span> · STAGE RAMP TRACK, YAW SPLIT &amp; FOOTPRINTS
+            </div>
             <h2 className="text-xs font-semibold mt-0.5" style={{ color: 'var(--ink)' }}>
               {bmpSummary
                 ? zh

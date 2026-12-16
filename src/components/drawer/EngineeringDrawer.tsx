@@ -28,6 +28,7 @@ import { buildJettingJobExport } from '../../domains/index.ts';
 import { validateAndSanitizeImport } from '../../utils/complianceGuard.ts';
 import type { Language } from '../../utils/themeAndI18n.ts';
 import { SliderRow } from '../dock/SliderRow';
+import { resolveEncoderXdpiOptions } from './drawerHelpers';
 import type { EngineeringDrawerSection } from '../stages/Stage1Jetting';
 
 export type DrawerAccordionId =
@@ -182,9 +183,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
   const interRowVelPct = controls.interRowVelocityDeltaPct ?? 0;
   const activeEncoderXdpi =
     controls.encoderXdpi ?? preset.geometry.encoder_xdpi ?? preset.geometry.native_npi * 8;
-  const xdpiOptions = Array.from(
-    new Set([2000, 2540, 5080, preset.geometry.encoder_xdpi ?? 2540])
-  ).sort((a, b) => a - b);
+  const xdpiOptions = resolveEncoderXdpiOptions(activeEncoderXdpi);
 
   const needsClosedLoopCalibration =
     Math.abs(metrology.recommendedThetaZAdjustArcsec) > 5 ||
@@ -396,7 +395,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
             borderColor: 'var(--line)',
           }}
         >
-          <div>
+          <div className="min-w-0">
             <div className="ojt-eyebrow">
               {zh ? '辅助工程参数、标定与合规抽屉' : 'AUXILIARY ENGINEERING & CALIBRATION'}
             </div>
@@ -406,20 +405,20 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                 : 'Stage Ramp · Fluidics · Alignment · Metrology · Schema'}
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onResetPreset}
-              className="ojt-btn !px-2 !py-1 !text-[11px]"
+              className="ojt-btn !px-2 !py-1 !text-[11px] whitespace-nowrap shrink-0"
               title={zh ? '恢复预设标称参数' : 'Reset preset defaults'}
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="h-3 w-3 shrink-0" />
               <span>{zh ? '复位' : 'Reset'}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="ojt-btn !p-1.5"
+              className="ojt-btn !p-1.5 shrink-0"
               aria-label="Close drawer"
             >
               <X className="h-4 w-4" />
@@ -684,8 +683,8 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
                       {(25400 / activeEncoderXdpi).toFixed(2)} µm/tick
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {xdpiOptions.slice(0, 3).map((dpi) => {
+                  <div className={`grid gap-1 ${xdpiOptions.length >= 4 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+                    {xdpiOptions.map((dpi) => {
                       const active = activeEncoderXdpi === dpi;
                       return (
                         <button

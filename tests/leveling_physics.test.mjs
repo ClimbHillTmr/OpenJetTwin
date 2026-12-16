@@ -579,3 +579,95 @@ test('7. Impact spreading diagnostics & interactive performance budget (<15ms co
     `Expected solveCoupledTwin median <= 15 ms, got ${solveMedianMs.toFixed(3)} ms`
   );
 });
+
+test('8. Non-finite guards: tMs=Infinity/NaN/-Infinity, non-finite slice index, and NaN/Infinity input heightMap pixels', () => {
+  const contSnap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'fine_multipass',
+      bppMode: 1,
+      dpd: 1,
+      substratePresetId: 'low_angle_coated_glass',
+      contactAngleDeg: 8.0,
+      nonVolatileSolidsRatio: 1.0,
+    })
+  );
+  const contField = contSnap.levelingField;
+  const contT0 = evaluateLevelingAtTime(contField, 0);
+
+  // Infinity must cleanly planarize to DC mode without Infinity * 0 = NaN
+  const contInf = evaluateLevelingAtTime(contField, Infinity);
+  assertAllFinite(contInf.wetHeightNm, 'contInf.wetHeightNm');
+  assertAllFinite(contInf.dryHeightNm, 'contInf.dryHeightNm');
+  assert.ok(Number.isFinite(contInf.meanWetThicknessNm));
+  assert.ok(Number.isFinite(contInf.roughnessRaNm));
+  assert.ok(Number.isFinite(contInf.peakToValleyNm));
+  assert.ok(
+    contInf.planarizationRatioPct > 99.0,
+    `Expected asymptotic planarization > 99%, got ${contInf.planarizationRatioPct.toFixed(4)}%`
+  );
+  assert.ok(
+    contInf.volumeConservationErrorPct < 0.5,
+    `Expected conserved volume at t=Infinity, got ${contInf.volumeConservationErrorPct.toFixed(4)}%`
+  );
+
+  // NaN and -Infinity must fall back safely to t = 0
+  for (const badT of [Number.NaN, -Infinity, -25]) {
+    const res = evaluateLevelingAtTime(contField, badT);
+    assert.equal(res.tMs, 0);
+    assertAllFinite(res.wetHeightNm, `badT(${badT}).wetHeightNm`);
+    assertAllFinite(res.dryHeightNm, `badT(${badT}).dryHeightNm`);
+    assert.ok(res.volumeConservationErrorPct < 0.5);
+    assert.ok(Math.abs(res.peakToValleyNm - contT0.peakToValleyNm) < 1e-4);
+  }
+
+  // Non-finite cross-section index must clamp to center row/col (gridN / 2) with zero NaNs
+  const profNanX = extractCrossSection(contField, contInf, 'x', Number.NaN);
+  assert.equal(profNanX.index, Math.floor(contField.gridN / 2));
+  assertAllFinite(profNanX.h0Nm, 'profNanX.h0Nm');
+  assertAllFinite(profNanX.hWetNm, 'profNanX.hWetNm');
+  assertAllFinite(profNanX.hDryNm, 'profNanX.hDryNm');
+
+  const profInfY = extractCrossSection(contField, contInf, 'y', Infinity);
+  assert.equal(profInfY.index, Math.floor(contField.gridN / 2));
+  assertAllFinite(profInfY.hWetNm, 'profInfY.hWetNm');
+
+  // Volatile ink + coffee-ring at tMs=Infinity must also stay finite and volume-conserving
+  const ringSnap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'hybrid_edge_lock',
+      bppMode: 2,
+      dpd: 2,
+      substratePresetId: 'plasma_primed_wafer',
+      contactAngleDeg: 2.0,
+      nonVolatileSolidsRatio: 0.5,
+    })
+  );
+  const ringInf = evaluateLevelingAtTime(ringSnap.levelingField, Infinity, {
+    coffeeRingEnabled: true,
+  });
+  assertAllFinite(ringInf.wetHeightNm, 'ringInf.wetHeightNm');
+  assertAllFinite(ringInf.dryHeightNm, 'ringInf.dryHeightNm');
+  assert.ok(ringInf.volumeConservationErrorPct < 0.5);
+
+  // Direct height map containing NaN and Infinity pixels must sanitize to 0
+  const N = 128;
+  const dirtyMap = new Float32Array(N * N).fill(400);
+  dirtyMap[17] = Number.NaN;
+  dirtyMap[1234] = Infinity;
+  dirtyMap[4321] = -Infinity;
+  const cleanField = buildLevelingSpectralFieldFromHeightMap(dirtyMap, {
+    patchSizeMm: 0.8,
+    gammaMnM: 31.0,
+    muMpaS: 4.5,
+    nonVolatileSolidsRatio: 1.0,
+  });
+  assertAllFinite(cleanField.h0Nm, 'cleanField.h0Nm');
+  assert.equal(cleanField.h0Nm[17], 0);
+  assert.equal(cleanField.h0Nm[1234], 0);
+  assert.equal(cleanField.h0Nm[4321], 0);
+  const cleanInf = evaluateLevelingAtTime(cleanField, Infinity);
+  assertAllFinite(cleanInf.wetHeightNm, 'cleanInf.wetHeightNm');
+  assert.ok(cleanInf.volumeConservationErrorPct < 0.5);
+});

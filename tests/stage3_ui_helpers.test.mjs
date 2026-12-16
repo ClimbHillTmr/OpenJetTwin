@@ -20,7 +20,9 @@ import {
 import {
   computeLandedCapZScaleWorld,
   computeRowPhysicalOffsetXMm,
+  sampleMacroRainNozzleIndices,
 } from '../src/components/viewports/web3dStageHelpers.ts';
+import { resolveEncoderXdpiOptions } from '../src/components/drawer/drawerHelpers.ts';
 
 const preset400 = JSON.parse(
   fs.readFileSync(
@@ -187,4 +189,32 @@ test('Macro Web3D multi-row physical rail offsets (4-row 600NPI) & θ_c cap vert
     highZ > lowZ * 3,
     `Expected 32° dome Z (${highZ.toFixed(4)}) >> 2° wafer Z (${lowZ.toFixed(4)})`
   );
+});
+
+test('Macro Web3D droplet rain samples ALL physical nozzle rows (2-row 512 & 4-row 1200) & XDPI options preserve 2400/4800/>5080', () => {
+  const snap400 = solveCoupledTwin(preset400, createControls(preset400, { rowMode: 'dual_row' }));
+  const sampled2Row = sampleMacroRainNozzleIndices(snap400.scale2.nozzles, 2, 180);
+  assert.ok(sampled2Row.length > 0 && sampled2Row.length <= 180);
+  const rowsSeen2 = new Set(sampled2Row.map((k) => snap400.scale2.nozzles[k].row));
+  assert.deepEqual(Array.from(rowsSeen2).sort(), [0, 1]);
+  const row0Count2 = sampled2Row.filter((k) => snap400.scale2.nozzles[k].row === 0).length;
+  const row1Count2 = sampled2Row.filter((k) => snap400.scale2.nozzles[k].row === 1).length;
+  assert.equal(row0Count2, row1Count2, '2-row rain sampling must balance Row 0 and Row 1');
+
+  const snap600 = solveCoupledTwin(preset600, createControls(preset600, { rowMode: 'dual_row' }));
+  const sampled4Row = sampleMacroRainNozzleIndices(snap600.scale2.nozzles, 4, 180);
+  assert.ok(sampled4Row.length > 0 && sampled4Row.length <= 180);
+  const rowsSeen4 = new Set(sampled4Row.map((k) => snap600.scale2.nozzles[k].row));
+  assert.deepEqual(Array.from(rowsSeen4).sort(), [0, 1, 2, 3]);
+  for (let r = 0; r < 4; r += 1) {
+    const cnt = sampled4Row.filter((k) => snap600.scale2.nozzles[k].row === r).length;
+    assert.ok(cnt >= 40, `Expected >=40 sampled rain nozzles on Row ${r}, got ${cnt}`);
+  }
+  assert.deepEqual(sampleMacroRainNozzleIndices([], 2, 180), []);
+
+  // Engineering Drawer Optical Encoder XDPI options must not slice off 2400, 4800, or custom >5080
+  assert.deepEqual(resolveEncoderXdpiOptions(2540), [2000, 2540, 5080]);
+  assert.deepEqual(resolveEncoderXdpiOptions(2400), [2000, 2400, 2540, 5080]);
+  assert.deepEqual(resolveEncoderXdpiOptions(4800), [2000, 2540, 4800, 5080]);
+  assert.deepEqual(resolveEncoderXdpiOptions(7200), [2000, 2540, 5080, 7200]);
 });

@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { CoupledTwinSnapshot, SubstrateFieldGeometry } from '../../contracts/index.ts';
+import type {
+  CoupledTwinSnapshot,
+  NozzleChannelState,
+  SubstrateFieldGeometry,
+} from '../../contracts/index.ts';
 import { mapBmpPixelToDpd, maxDpdForBpp, resolvePaletteDpd } from '../../domains/index.ts';
 import {
   createWeb3DSceneHandles,
@@ -53,6 +57,38 @@ export function computeRowPhysicalOffsetXMm(
 export function computeLandedCapZScaleWorld(wetApexHeightUm: number): number {
   if (!Number.isFinite(wetApexHeightUm) || wetApexHeightUm <= 0) return 0.004;
   return Math.max(0.004, (wetApexHeightUm / 1000) * 2.15 * Z_EXAG);
+}
+
+/**
+ * Samples nozzle indices for macro Web3D droplet rain in column groups so every physical
+ * nozzle row (`0..rows-1`, including Row 1 on 2-row heads and Rows 1 & 3 on 4-row 600 NPI
+ * heads) emits falling droplet rain without stride aliasing.
+ */
+export function sampleMacroRainNozzleIndices(
+  nozzles: readonly Pick<NozzleChannelState, 'row'>[],
+  rows: number,
+  maxSamples = 180
+): number[] {
+  const nTotal = nozzles.length;
+  if (nTotal === 0) return [];
+  const safeRows = Math.max(1, Number.isFinite(rows) ? Math.round(rows) : 1);
+  const safeMaxSamples = Number.isFinite(maxSamples)
+    ? Math.max(safeRows, Math.round(maxSamples))
+    : 180;
+  const nGroups = Math.ceil(nTotal / safeRows);
+  const targetGroups = Math.max(1, Math.floor(safeMaxSamples / safeRows));
+  const groupStep = Math.max(1, Math.ceil(nGroups / targetGroups));
+
+  const indices: number[] = [];
+  for (let g = 0; g < nGroups; g += groupStep) {
+    for (let r = 0; r < safeRows; r += 1) {
+      const k = g * safeRows + r;
+      if (k < nTotal) {
+        indices.push(k);
+      }
+    }
+  }
+  return indices;
 }
 
 /**
@@ -118,7 +154,7 @@ export function stepWeb3DDropletRainFrame(params: {
   const nTotal = nozArr.length;
   const phases = Math.max(1, snap.preset.geometry.shared_wall_phases);
   const rows = Math.max(1, snap.preset.geometry.rows);
-  const stride = Math.max(1, Math.floor(nTotal / 180));
+  const sampledRainIndices = sampleMacroRainNozzleIndices(nozArr, rows, 180);
 
   const rowColors = isLight
     ? ['#205b6d', '#a66236', '#356b5c', '#5b5688']
@@ -135,7 +171,12 @@ export function stepWeb3DDropletRainFrame(params: {
   let rainCount = 0;
 
   if (snap.scale1.isJetting) {
-    for (let k = 0; k < nTotal && rainCount < MAX_RAIN_INSTANCES - 2; k += stride) {
+    for (
+      let idxPos = 0;
+      idxPos < sampledRainIndices.length && rainCount < MAX_RAIN_INSTANCES - 2;
+      idxPos += 1
+    ) {
+      const k = sampledRainIndices[idxPos];
       const noz = nozArr[k];
       if (!noz.active || noz.isMisfire || noz.effectiveVolumePl <= 0.05) continue;
 

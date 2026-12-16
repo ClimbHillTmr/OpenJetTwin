@@ -98,6 +98,32 @@ export function sampleWaveformTraceAtUs(
   };
 }
 
+export function advanceStrobeClockUs(
+  currentUs: number,
+  dtS: number,
+  rateUsPerS: number
+): number {
+  const next = currentUs + Math.max(0, dtS) * Math.max(0, rateUsPerS);
+  return ((next % 99.0) + 99.0) % 99.0;
+}
+
+export function resolveStrobePhaseLabel(
+  scale1: Pick<Scale1AcousticsResult, 'isJetting' | 'strobeKinematics'>,
+  scale3Status: 'safe' | 'velocity_droop' | 'misfire',
+  strobeUs: number,
+  zh: boolean
+): string {
+  const k = scale1.strobeKinematics;
+  if (!scale1.isJetting) return zh ? '未起喷' : 'Sub-Threshold';
+  if (scale3Status === 'misfire') {
+    return zh ? '开孔挥发失喷 (Misfire)' : 'Open-Time Misfire';
+  }
+  if (strobeUs < k.meniscusRetractUs) return zh ? '声腔蓄压伸出' : 'Meniscus Push';
+  if (strobeUs < k.pinchOffUs) return zh ? '液丝拉细夹断' : 'Ligament Necking';
+  if (strobeUs < k.coalesceUs) return zh ? '多脉冲追尾合滴' : 'Coalescence';
+  return zh ? '自由飞行弹道' : 'Ballistic Flight';
+}
+
 export interface StrobeKinematicsState {
   phase: 'idle_or_misfire' | 'retract' | 'ligament' | 'coalescing' | 'flight';
   meniscusBowUm: number;

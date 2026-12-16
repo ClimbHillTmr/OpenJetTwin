@@ -616,9 +616,10 @@ export function renderCrossSectionProfileCanvas(
   ctx.fill();
   ctx.restore();
 
-  // 2. Mean thickness reference line
-  if (Number.isFinite(meanNm) && meanNm > 0) {
-    const meanY = toY(meanNm);
+  // 2. Mean thickness reference dashed line
+  const hasMeanRef = Number.isFinite(meanNm) && meanNm > 0;
+  const meanY = hasMeanRef ? toY(meanNm) : 0;
+  if (hasMeanRef) {
     ctx.save();
     ctx.strokeStyle = palette.sageStroke;
     ctx.lineWidth = 1.2;
@@ -627,12 +628,6 @@ export function renderCrossSectionProfileCanvas(
     ctx.moveTo(padL, meanY);
     ctx.lineTo(padL + pw, meanY);
     ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillStyle = palette.sageStroke;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`h̄=${formatNmCompact(meanNm)}`, padL + 6, Math.max(padT + 12, meanY - 2));
     ctx.restore();
   }
 
@@ -650,6 +645,31 @@ export function renderCrossSectionProfileCanvas(
   }
   ctx.stroke();
   ctx.restore();
+
+  // 5b. Mean thickness pill aligned cleanly to right side without overlapping left-edge curves
+  if (hasMeanRef) {
+    ctx.save();
+    const meanLabel = `h̄=${formatNmCompact(meanNm)}`;
+    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const pillPadX = 5;
+    const pillW = ctx.measureText(meanLabel).width + pillPadX * 2;
+    const pillH = 14;
+    const pillX = padL + pw - pillW - 5;
+    const preferredY = meanY - pillH - 2 >= padT + 3 ? meanY - pillH - 2 : meanY + 3;
+    const pillY = Math.max(padT + 3, Math.min(padT + ph - pillH - 3, preferredY));
+    ctx.fillStyle = isNight ? 'rgba(15, 35, 43, 0.86)' : 'rgba(251, 253, 251, 0.90)';
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+    ctx.fill();
+    ctx.strokeStyle = isNight ? 'rgba(168, 207, 193, 0.35)' : 'rgba(62, 105, 101, 0.28)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = palette.sageStroke;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(meanLabel, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
+  }
 
   // 4. Optional dry film overlay h_dry(x) when solvent shrinkage or coffee-ring active
   if (showDryOverlay) {
@@ -680,6 +700,31 @@ export function renderCrossSectionProfileCanvas(
   }
   ctx.stroke();
   ctx.restore();
+
+  // 5b. Mean thickness pill aligned cleanly to right side without overlapping left-edge curves
+  if (hasMeanRef) {
+    ctx.save();
+    const meanLabel = `h̄=${formatNmCompact(meanNm)}`;
+    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const pillPadX = 5;
+    const pillW = ctx.measureText(meanLabel).width + pillPadX * 2;
+    const pillH = 14;
+    const pillX = padL + pw - pillW - 5;
+    const preferredY = meanY - pillH - 2 >= padT + 3 ? meanY - pillH - 2 : meanY + 3;
+    const pillY = Math.max(padT + 3, Math.min(padT + ph - pillH - 3, preferredY));
+    ctx.fillStyle = isNight ? 'rgba(15, 35, 43, 0.86)' : 'rgba(251, 253, 251, 0.90)';
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+    ctx.fill();
+    ctx.strokeStyle = isNight ? 'rgba(168, 207, 193, 0.35)' : 'rgba(62, 105, 101, 0.28)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = palette.sageStroke;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(meanLabel, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
+  }
 
   // Compact top-right inline legend
   ctx.save();

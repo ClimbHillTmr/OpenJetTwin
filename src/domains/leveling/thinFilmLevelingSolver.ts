@@ -21,6 +21,36 @@ const DEFAULT_PIXELS = DEFAULT_GRID_N * DEFAULT_GRID_N;
 const SCRATCH_SPEC = new Float64Array(DEFAULT_PIXELS);
 const SCRATCH_FIELD = new Float64Array(DEFAULT_PIXELS);
 const SCRATCH_GRAD = new Float32Array(DEFAULT_PIXELS);
+const SCRATCH_D0 = new Float64Array(DEFAULT_PIXELS);
+const SCRATCH_ST_ROW = new Int32Array(DEFAULT_PIXELS);
+const SCRATCH_ST_COL = new Int32Array(DEFAULT_PIXELS);
+const SCRATCH_ST_WEIGHT = new Float64Array(DEFAULT_PIXELS);
+const SCRATCH_OWNER = new Int32Array(DEFAULT_PIXELS);
+const K4_GRID_CACHE = new Map<string, Float64Array>();
+
+function getOrBuildK4Grid(gridN: number, patchSizeMm: LevelingPatchSizeMm): Float64Array {
+  const key = `${gridN}:${patchSizeMm}`;
+  const cached = K4_GRID_CACHE.get(key);
+  if (cached) return cached;
+  const totalPixels = gridN * gridN;
+  const k4Grid = new Float64Array(totalPixels);
+  const patchLenM = patchSizeMm * 1e-3;
+  const kxSq = new Float64Array(gridN);
+  for (let k = 0; k < gridN; k += 1) {
+    const kn = (Math.PI * k) / patchLenM;
+    kxSq[k] = kn * kn;
+  }
+  for (let ky = 0; ky < gridN; ky += 1) {
+    const ky2 = kxSq[ky];
+    const rowOff = ky * gridN;
+    for (let kx = 0; kx < gridN; kx += 1) {
+      const k2 = kxSq[kx] + ky2;
+      k4Grid[rowOff + kx] = k2 * k2;
+    }
+  }
+  K4_GRID_CACHE.set(key, k4Grid);
+  return k4Grid;
+}
 
 function getScratchBufferPair(nPixels: number): {
   spec: Float64Array;
@@ -259,13 +289,13 @@ function finalizeSpectralFieldFromClusters(params: {
   );
 
   // Build smooth excess height field d0 = h0 - h_cluster_mean inside coalesced support, 0 outside
-  const d0 = new Float64Array(totalPixels);
+  const d0 = totalPixels === DEFAULT_PIXELS ? SCRATCH_D0 : new Float64Array(totalPixels);
   if (coalescedPixels > 0) {
     for (let i = 0; i < totalPixels; i += 1) {
-      if (clusterMask[i] === 2) {
-        d0[i] = h0Nm[i] - clusterMeanNm[clusterIds[i]];
-      }
+      d0[i] = clusterMask[i] === 2 ? h0Nm[i] - clusterMeanNm[clusterIds[i]] : 0;
     }
+  } else {
+    d0.fill(0);
   }
 
   const spectrumRe = new Float64Array(totalPixels);
@@ -273,21 +303,7 @@ function finalizeSpectralFieldFromClusters(params: {
     dct2d(d0, spectrumRe, gridN);
   }
 
-  const k4Grid = new Float64Array(totalPixels);
-  const patchLenM = patchSizeMm * 1e-3;
-  const kxSq = new Float64Array(gridN);
-  for (let k = 0; k < gridN; k += 1) {
-    const kn = (Math.PI * k) / patchLenM;
-    kxSq[k] = kn * kn;
-  }
-  for (let ky = 0; ky < gridN; ky += 1) {
-    const ky2 = kxSq[ky];
-    const rowOff = ky * gridN;
-    for (let kx = 0; kx < gridN; kx += 1) {
-      const k2 = kxSq[kx] + ky2;
-      k4Grid[rowOff + kx] = k2 * k2;
-    }
-  }
+  const k4Grid = getOrBuildK4Grid(gridN, patchSizeMm);
 
   return {
     gridN,
@@ -362,7 +378,7 @@ export function buildLevelingSpectralFieldFromHeightMap(
 
   for (let i = 0; i < totalPixels; i += 1) {
     const h = heightMapNm[i];
-    h0Nm[i] = h > 0 ? h : 0;
+    h0Nm[i] = Number.isFinite(h) && h > 0 ? h : 0;
   }
 
   for (let start = 0; start < totalPixels; start += 1) {
@@ -508,15 +524,16 @@ export function buildLevelingSpectralField(
   let maxRWetUm = 1;
   for (let i = 0; i < dots.length; i += 1) {
     const d = dots[i];
-    if (d.volumePl <= 1e-5) continue;
+    if (!Number.isFinite(d.volumePl) || d.volumePl <= 1e-5) continue;
     const rWetUm =
       d.footprintRadiusUm > 0.1
         ? d.footprintRadiusUm
         : substrate.evaluateDropletWetting(d.volumePl, { activeConcurrencyRatio })
             .wetFootprintRadiusUm;
-    if (rWetUm <= 0.1) continue;
+    if (!Number.isFinite(rWetUm) || rWetUm <= 0.1) continue;
     const cxUm = d.xMm * 1000;
     const cyUm = d.yMm * 1000;
+    if (!Number.isFinite(cxUm) || !Number.isFinite(cyUm)) continue;
     if (
       cxUm + rWetUm < -halfPatchUm ||
       cxUm - rWetUm > halfPatchUm ||
@@ -589,12 +606,14 @@ export function buildLevelingSpectralField(
 
   // Deposit volume-conserving spherical caps & bind each wetted pixel to its droplet cluster
   const h0Nm = new Float32Array(totalPixels);
-  const pixelDotOwner = new Int32Array(totalPixels);
+  const pixelDotOwner =
+    totalPixels === DEFAULT_PIXELS ? SCRATCH_OWNER : new Int32Array(totalPixels);
   pixelDotOwner.fill(-1);
 
-  const stRow = new Int32Array(totalPixels);
-  const stCol = new Int32Array(totalPixels);
-  const stWeight = new Float64Array(totalPixels);
+  const stRow = totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_ROW : new Int32Array(totalPixels);
+  const stCol = totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_COL : new Int32Array(totalPixels);
+  const stWeight =
+    totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_WEIGHT : new Float64Array(totalPixels);
 
   for (let i = 0; i < m; i += 1) {
     const dot = roiDots[i];
@@ -731,7 +750,7 @@ export function evaluateLevelingAtTime(
   tMs: number,
   options?: EvaluateLevelingOptions
 ): LevelingFrameResult {
-  const safeTMs = Math.max(0, tMs);
+  const safeTMs = Number.isNaN(tMs) || tMs <= 0 ? 0 : tMs;
   const dryCured = Boolean(options?.dryCured);
   const coffeeRingRequested = Boolean(options?.coffeeRingEnabled);
   const coffeeRingActive =
@@ -784,12 +803,22 @@ export function evaluateLevelingAtTime(
     const muSI = Math.max(1e-4, field.muMpaS * 1e-3);
     const hRefSI = field.hRefNm * 1e-9;
     const bOrchard = (gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI);
-    const bt = bOrchard * (tEffMs * 1e-3);
+    const bt = !Number.isFinite(tEffMs)
+      ? bOrchard > 0
+        ? Infinity
+        : 0
+      : bOrchard * (tEffMs * 1e-3);
 
     const { spectrumRe, k4Grid } = field;
-    if (bt > 0) {
+    if (!Number.isFinite(bt)) {
+      workSpec[0] = spectrumRe[0];
+      for (let i = 1; i < totalPixels; i += 1) {
+        workSpec[i] = k4Grid[i] > 0 ? 0 : spectrumRe[i];
+      }
+    } else if (bt > 0) {
       const k4Cutoff = 40 / Math.max(1e-30, bt);
-      for (let i = 0; i < totalPixels; i += 1) {
+      workSpec[0] = spectrumRe[0];
+      for (let i = 1; i < totalPixels; i += 1) {
         const k4 = k4Grid[i];
         workSpec[i] = k4 > k4Cutoff ? 0 : spectrumRe[i] * Math.exp(-bt * k4);
       }
@@ -1008,8 +1037,8 @@ export function extractCrossSection(
   axis: 'x' | 'y',
   index: number
 ): CrossSectionProfile {
-  const n = field.gridN;
-  const clampedIndex = clamp(Math.round(index), 0, n - 1);
+  const n = Math.max(1, field.gridN);
+  const safeIdx = Number.isFinite(index) ? clamp(Math.round(index), 0, n - 1) : Math.floor(n / 2);
   const halfPatchUm = field.patchSizeMm * 500;
   const dxUm = field.dxUm;
 
@@ -1019,7 +1048,7 @@ export function extractCrossSection(
   const hDryNm = new Float32Array(n);
 
   if (axis === 'x') {
-    const rowOff = clampedIndex * n;
+    const rowOff = safeIdx * n;
     for (let c = 0; c < n; c += 1) {
       coordUm[c] = -halfPatchUm + (c + 0.5) * dxUm;
       const src = rowOff + c;
@@ -1030,7 +1059,7 @@ export function extractCrossSection(
   } else {
     for (let r = 0; r < n; r += 1) {
       coordUm[r] = -halfPatchUm + (r + 0.5) * dxUm;
-      const src = r * n + clampedIndex;
+      const src = r * n + safeIdx;
       h0Nm[r] = field.h0Nm[src];
       hWetNm[r] = frame.wetHeightNm[src];
       hDryNm[r] = frame.dryHeightNm[src];
@@ -1039,7 +1068,7 @@ export function extractCrossSection(
 
   return {
     axis,
-    index: clampedIndex,
+    index: safeIdx,
     coordUm,
     h0Nm,
     hWetNm,

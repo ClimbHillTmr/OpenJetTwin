@@ -132,45 +132,61 @@ export function solveInverseMetrologyCalibration(
   const rho = preset.fluid.density_kg_m3;
   const fallbackVelMS = Math.max(1.0, preset.waveform.nominal_base_velocity_m_s ?? 5.5);
 
+  const dots = scale4.dots;
+  const nDots = dots.length;
+  const nozzles = scale2.nozzles;
+
   let sampleDotCount = 0;
   let healthyCount = 0;
-  for (let i = 0; i < scale4.dots.length; i += 1) {
-    const d = scale4.dots[i];
+  let allCvCount = 0;
+  let healthyCvCount = 0;
+
+  const cvLimit = stageWindow.trajectory.constantVelocityHalfSpanMm - 0.05;
+  const checkCv = cvLimit > 0.25;
+
+  const maxRowBuckets = Math.max(rows + 2, 16);
+  const allRowSumY = new Float64Array(maxRowBuckets);
+  const allRowCnt = new Int32Array(maxRowBuckets);
+  const healthyRowSumY = new Float64Array(maxRowBuckets);
+  const healthyRowCnt = new Int32Array(maxRowBuckets);
+
+  for (let i = 0; i < nDots; i += 1) {
+    const d = dots[i];
     if (d.isSatellite) continue;
     sampleDotCount += 1;
-    if ((scale2.nozzles[d.nozzleIndex]?.faultType ?? 'healthy') === 'healthy') {
+    const isHealthy = (nozzles[d.nozzleIndex]?.faultType ?? 'healthy') === 'healthy';
+    const dyUm = (d.yMm - d.nominalYMm) * 1000;
+    const rowBucket = d.row >= 0 && d.row < maxRowBuckets ? d.row : 0;
+    allRowSumY[rowBucket] += dyUm;
+    allRowCnt[rowBucket] += 1;
+    const inCv = checkCv && Math.abs(d.nominalXMm) <= cvLimit;
+    if (inCv) allCvCount += 1;
+    if (isHealthy) {
       healthyCount += 1;
+      healthyRowSumY[rowBucket] += dyUm;
+      healthyRowCnt[rowBucket] += 1;
+      if (inCv) healthyCvCount += 1;
     }
   }
   const useHealthyOnly = healthyCount >= 4;
-
-  // 1. Invert head yaw directly from empirical cross-scan Y residuals across physical nozzle rows
-  const rowYSums = new Map<number, { sumYUm: number; count: number }>();
-  for (let i = 0; i < scale4.dots.length; i += 1) {
-    const d = scale4.dots[i];
-    if (d.isSatellite) continue;
-    if (useHealthyOnly && (scale2.nozzles[d.nozzleIndex]?.faultType ?? 'healthy') !== 'healthy') {
-      continue;
-    }
-    const dyUm = (d.yMm - d.nominalYMm) * 1000;
-    const entry = rowYSums.get(d.row);
-    if (entry) {
-      entry.sumYUm += dyUm;
-      entry.count += 1;
-    } else {
-      rowYSums.set(d.row, { sumYUm: dyUm, count: 1 });
-    }
+  const rowCntArr = useHealthyOnly ? healthyRowCnt : allRowCnt;
+  const rowSumArr = useHealthyOnly ? healthyRowSumY : allRowSumY;
+  let activeRowBuckets = 0;
+  for (let r = 0; r < maxRowBuckets; r += 1) {
+    if (rowCntArr[r] > 0) activeRowBuckets += 1;
   }
 
   let inferredHeadYawDeg = 0;
   let hasDistinctRows = false;
-  if (activeRows > 1 && rows > 1 && rowOffsetMm > 0 && rowYSums.size >= 2) {
+  if (activeRows > 1 && rows > 1 && rowOffsetMm > 0 && activeRowBuckets >= 2) {
     hasDistinctRows = true;
     let sumR = 0;
     let sumY = 0;
     const rowMeans: [number, number][] = [];
-    for (const [r, st] of rowYSums.entries()) {
-      const yMean = st.sumYUm / st.count;
+    for (let r = 0; r < maxRowBuckets; r += 1) {
+      const cnt = rowCntArr[r];
+      if (cnt <= 0) continue;
+      const yMean = rowSumArr[r] / cnt;
       rowMeans.push([r, yMean]);
       sumR += r;
       sumY += yMean;
@@ -190,11 +206,14 @@ export function solveInverseMetrologyCalibration(
   }
 
   const yawRadEst = (inferredHeadYawDeg * Math.PI) / 180;
+  const cosYawEst = Math.cos(yawRadEst);
+  const sinYawEst = Math.sin(yawRadEst);
+  const cosYawM1 = cosYawEst - 1;
   const recommendedThetaZAdjustArcsec = finiteOrZero(-inferredHeadYawDeg * 3600);
   const measuredYPitchSplitUm = hasDistinctRows
-    ? finiteOrZero(rowOffsetMm * 1000 * Math.abs(Math.sin(yawRadEst)))
+    ? finiteOrZero(rowOffsetMm * 1000 * Math.abs(sinYawEst))
     : 0;
-  const pCosUm = scale2.imperialPitchUm * Math.cos(yawRadEst);
+  const pCosUm = scale2.imperialPitchUm * cosYawEst;
   const measuredNarrowPitchUm = hasDistinctRows
     ? Math.max(2.0, pCosUm - measuredYPitchSplitUm)
     : scale4.oddEvenPitchPairUm[0];
@@ -203,22 +222,13 @@ export function solveInverseMetrologyCalibration(
     : scale4.oddEvenPitchPairUm[1];
 
   // 2. Partition X-residuals by (direction, dpd, parity-row), subtracting inverted geometric yaw X-tilt
-  const cvLimit = stageWindow.trajectory.constantVelocityHalfSpanMm - 0.05;
-  let cvCount = 0;
-  if (cvLimit > 0.25) {
-    for (let i = 0; i < scale4.dots.length; i += 1) {
-      const d = scale4.dots[i];
-      if (d.isSatellite) continue;
-      if (useHealthyOnly && (scale2.nozzles[d.nozzleIndex]?.faultType ?? 'healthy') !== 'healthy') {
-        continue;
-      }
-      if (Math.abs(d.nominalXMm) <= cvLimit) cvCount += 1;
-    }
-  }
-  const useCvFilter = cvLimit > 0.25 && cvCount >= 16;
+  const cvCount = useHealthyOnly ? healthyCvCount : allCvCount;
+  const useCvFilter = checkCv && cvCount >= 16;
 
   const plusByDpd = new Map<number, DirectionDpdPair>();
   const minusByDpd = new Map<number, DirectionDpdPair>();
+  const plusPairs: (DirectionDpdPair | undefined)[] = new Array(8);
+  const minusPairs: (DirectionDpdPair | undefined)[] = new Array(8);
   let hasEvenRowDots = false;
   let hasOddRowDots = false;
 
@@ -231,39 +241,52 @@ export function solveInverseMetrologyCalibration(
         0.5;
   const symEncoderBiasUm = abcCompActive ? 2 * triggerSync.baseEncoderRowHalfShiftUm : 0;
   const antiEncoderBiasUm = abcCompActive ? 0 : 2 * triggerSync.baseEncoderRowHalfShiftUm;
+  const hwSlotStepUm = triggerSync.hwSlotStepUm;
+  const uncompTriadStepUm = triggerSync.uncompTriadStepUm;
+  const halfRowsM1 = (rows - 1) * 0.5;
+  const halfPhasesM1 = (phases - 1) * 0.5;
 
-  for (let i = 0; i < scale4.dots.length; i += 1) {
-    const d = scale4.dots[i];
+  for (let i = 0; i < nDots; i += 1) {
+    const d = dots[i];
     if (d.isSatellite) continue;
-    if (useHealthyOnly && (scale2.nozzles[d.nozzleIndex]?.faultType ?? 'healthy') !== 'healthy') {
+    if (useHealthyOnly && (nozzles[d.nozzleIndex]?.faultType ?? 'healthy') !== 'healthy') {
       continue;
     }
     if (useCvFilter && Math.abs(d.nominalXMm) > cvLimit) continue;
     const dirSign: 1 | -1 = d.direction === '-X' ? -1 : 1;
     const effectiveBankXMm =
       activeRows > 1 && rows > 1
-        ? (clamp(d.row, 0, rows - 1) - (rows - 1) * 0.5) * rowOffsetMm
+        ? (clamp(d.row, 0, rows - 1) - halfRowsM1) * rowOffsetMm
         : 0;
     const estYawXShiftUm =
-      effectiveBankXMm * 1000 * (Math.cos(yawRadEst) - 1) -
-      d.nominalYMm * 1000 * Math.sin(yawRadEst);
-    const centeredPhase = d.phase - (phases - 1) * 0.5;
+      effectiveBankXMm * 1000 * cosYawM1 - d.nominalYMm * 1000 * sinYawEst;
+    const centeredPhase = d.phase - halfPhasesM1;
     const estPhaseSlantUm =
       phases > 1
         ? abcCompActive
-          ? dirSign * centeredPhase * triggerSync.hwSlotStepUm
-          : dirSign *
-            (d.phase * triggerSync.uncompTriadStepUm +
-              centeredPhase * triggerSync.hwSlotStepUm)
+          ? dirSign * centeredPhase * hwSlotStepUm
+          : dirSign * (d.phase * uncompTriadStepUm + centeredPhase * hwSlotStepUm)
         : 0;
     const corrDxUm =
       (d.xMm - d.nominalXMm) * 1000 - estYawXShiftUm - estPhaseSlantUm;
 
-    const targetMap = d.direction === '+X' ? plusByDpd : minusByDpd;
-    let pair = targetMap.get(d.dpd);
-    if (!pair) {
-      pair = { even: emptyStats(), odd: emptyStats() };
-      targetMap.set(d.dpd, pair);
+    const isPlus = d.direction === '+X';
+    let pair: DirectionDpdPair | undefined;
+    if (d.dpd >= 0 && d.dpd <= 6) {
+      const arr = isPlus ? plusPairs : minusPairs;
+      pair = arr[d.dpd];
+      if (!pair) {
+        pair = { even: emptyStats(), odd: emptyStats() };
+        arr[d.dpd] = pair;
+        (isPlus ? plusByDpd : minusByDpd).set(d.dpd, pair);
+      }
+    } else {
+      const targetMap = isPlus ? plusByDpd : minusByDpd;
+      pair = targetMap.get(d.dpd);
+      if (!pair) {
+        pair = { even: emptyStats(), odd: emptyStats() };
+        targetMap.set(d.dpd, pair);
+      }
     }
     const isOdd = d.row % 2 === 1;
     if (isOdd) hasOddRowDots = true;

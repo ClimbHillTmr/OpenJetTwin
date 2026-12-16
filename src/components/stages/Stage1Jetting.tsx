@@ -15,8 +15,10 @@ import type {
 import { getCanvasPalette, type Language } from '../../utils/themeAndI18n.ts';
 import { SliderRow } from '../dock/SliderRow';
 import {
+  advanceStrobeClockUs,
   renderAcousticsOscilloscopeCanvas,
   renderMeniscusStrobeCanvas,
+  resolveStrobePhaseLabel,
 } from '../viewports/acousticsCanvasRenderer';
 import { renderDerbyEnvelopeCanvas } from '../viewports/envelopeCanvasRenderer';
 
@@ -122,13 +124,13 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
 
       if (playing) {
         const baseRateUsPerS = slowMo ? 6 : 22;
-        strobeRef.current = (strobeRef.current + dtS * baseRateUsPerS) % 99.5;
+        strobeRef.current = advanceStrobeClockUs(strobeRef.current, dtS, baseRateUsPerS);
         uiSyncCounter += 1;
         if (
           uiSyncCounter % 2 === 0 &&
           Math.abs(strobeRef.current - lastSyncedStrobeRef.current) >= 0.1
         ) {
-          const nextUs = Number(strobeRef.current.toFixed(1));
+          const nextUs = Math.min(99, Number(strobeRef.current.toFixed(1)));
           lastSyncedStrobeRef.current = nextUs;
           setStrobeUs(nextUs);
         }
@@ -248,14 +250,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
         ? 'ojt-pill-sand'
         : 'ojt-pill-sage';
 
-  const phaseLabel = (() => {
-    const k = scale1.strobeKinematics;
-    if (!scale1.isJetting) return zh ? '未起喷' : 'Sub-Threshold';
-    if (strobeUs < k.meniscusRetractUs) return zh ? '声腔蓄压伸出' : 'Meniscus Push';
-    if (strobeUs < k.pinchOffUs) return zh ? '液丝拉细夹断' : 'Ligament Necking';
-    if (strobeUs < k.coalesceUs) return zh ? '多脉冲追尾合滴' : 'Coalescence';
-    return zh ? '自由飞行弹道' : 'Ballistic Flight';
-  })();
+  const phaseLabel = resolveStrobePhaseLabel(scale1, scale3.status, strobeUs, zh);
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0">

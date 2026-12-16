@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { compileSwathPassPlan, getSubstrateGeometry, solveCoupledTwin, solveScale1Acoustics } from '../src/domains/index.ts';
 import {
+  advanceStrobeClockUs,
   computeStrobeKinematicsState,
+  resolveStrobePhaseLabel,
   sampleWaveformTraceAtUs,
 } from '../src/components/viewports/acousticsCanvasRenderer.ts';
 import {
@@ -216,4 +218,27 @@ test('Stage 2 Fix #3 & #4: fine_multipass BMP quantMaxLevels=4, non-truncating 4
   assert.equal(resolveEdgeGuardStrategyTransition('fine_multipass', 'uniform', false), 'fast_singlepass');
   assert.equal(resolveEdgeGuardStrategyTransition('fast_singlepass', 'uniform', false), null);
   assert.equal(resolveEdgeGuardStrategyTransition('fine_multipass', 'auto_locked', true), 'hybrid_edge_lock');
+});
+
+test('Stage 1 Strobe misfire phaseLabel & 99.0 us slider bound wrap', () => {
+  const c = createControls(preset400, { dpd: 2 });
+  const scale1 = solveScale1Acoustics(preset400, c);
+  assert.equal(scale1.isJetting, true);
+
+  // Even when scale1.isJetting is true, open-time misfire must override flight phaseLabel
+  assert.equal(resolveStrobePhaseLabel(scale1, 'misfire', 45.0, true), '开孔挥发失喷 (Misfire)');
+  assert.equal(resolveStrobePhaseLabel(scale1, 'misfire', 45.0, false), 'Open-Time Misfire');
+
+  // Normal jetting phases still progress cleanly
+  assert.equal(resolveStrobePhaseLabel(scale1, 'safe', 45.0, false), 'Ballistic Flight');
+  assert.equal(
+    resolveStrobePhaseLabel({ ...scale1, isJetting: false }, 'misfire', 45.0, false),
+    'Sub-Threshold'
+  );
+
+  // Strobe clock wrap strictly stays within [0, 99] so range max=99 and --slider-pct <= 100%
+  for (const prev of [0, 98.8, 98.95, 99.0, 99.4]) {
+    const wrapped = advanceStrobeClockUs(prev, 0.05, 22);
+    assert.ok(wrapped >= 0 && wrapped < 99.0, `Expected wrapped strobe < 99.0, got ${wrapped}`);
+  }
 });
