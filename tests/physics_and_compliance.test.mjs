@@ -26,7 +26,12 @@ import {
   solveConfocalInversion,
   TYPICAL_YAW_SPLIT_PRESET,
 } from '../src/domains/metrology/index.ts';
-import { compileSwathPassPlan } from '../src/domains/planner/index.ts';
+import {
+  columnTickToNominalXMm,
+  compileSwathPassPlan,
+  nominalXMmToColumnTick,
+  nozzleIndexToNominalYMm,
+} from '../src/domains/planner/index.ts';
 import {
   computeAcousticCoupling,
   solveScale1Acoustics,
@@ -332,6 +337,149 @@ test('Confocal Measured-Input Orthogonal Inverter: 54.77/72.23 um Y-split -> -72
   assert.ok(defectSnap.scale4.yawYsplitUm > 8.0);
   const lockedSnap = solveCoupledTwin(preset400, { ...c, ...buildClosedLoopLockPatch() });
   assert.equal(lockedSnap.metrology.alignmentGrade, 'A+_locked');
+});
+
+test('Pillar 2 (Multi-Row 600 NPI Collinear & Yaw Span): 4-row single_row_collinear expands to 4x passes across sub-passes 0..3 and Stage spans (rows-1)*rowOffset', () => {
+  const c600 = baseControls(preset600);
+  const dual600 = solveCoupledTwin(preset600, {
+    ...c600,
+    rowMode: 'dual_row',
+    headYawDeg: 0.15,
+  });
+  const single600 = solveCoupledTwin(preset600, {
+    ...c600,
+    rowMode: 'single_row_collinear',
+    headYawDeg: 0.15,
+  });
+
+  assert.equal(single600.swathPlan.patternSource, 'synthetic');
+  assert.equal(
+    single600.swathPlan.passCount,
+    single600.swathPlan.basePassCount * preset600.geometry.rows
+  );
+  assert.equal(
+    single600.swathPlan.passCount,
+    dual600.swathPlan.passCount * 4
+  );
+
+  const subPassDotCounts = new Map([
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [3, 0],
+  ]);
+  for (const d of single600.scale4.dots) {
+    if (d.isSatellite) continue;
+    const subPass = single600.swathPlan.passes[d.passIndex]?.rowInterleaveSubPass;
+    assert.ok(subPass !== undefined && subPass >= 0 && subPass <= 3);
+    subPassDotCounts.set(subPass, (subPassDotCounts.get(subPass) ?? 0) + 1);
+  }
+  for (const sp of [0, 1, 2, 3]) {
+    assert.ok(
+      (subPassDotCounts.get(sp) ?? 0) > 20,
+      `Expected dots in 4-row sub-pass ${sp}, got ${subPassDotCounts.get(sp)}`
+    );
+  }
+
+  // Verify adjacent row yawYsplitUm vs full-array span (rows - 1) * rowOffsetMm * |sin(yaw)|
+  const sinYaw = Math.sin((0.15 * Math.PI) / 180);
+  const expectedAdjSplit = preset600.geometry.row_offset_mm * 1000 * Math.abs(sinYaw);
+  assert.ok(Math.abs(dual600.stageWindow.yawYsplitUm - expectedAdjSplit) < 1e-4);
+  const fullSpanDiff = Math.abs(
+    dual600.stageWindow.projectNozzleYawOffset(3, 0).yawYShiftUm -
+      dual600.stageWindow.projectNozzleYawOffset(0, 0).yawYShiftUm
+  );
+  assert.ok(Math.abs(fullSpanDiff - 3 * expectedAdjSplit) < 1e-4);
+
+  // Verify 4-row passSummaries monotonicity
+  assert.equal(single600.scale4.passSummaries.length, single600.swathPlan.passCount);
+  for (let i = 1; i < single600.scale4.passSummaries.length; i += 1) {
+    assert.ok(
+      single600.scale4.passSummaries[i].cumulativeCoveragePct >=
+        single600.scale4.passSummaries[i - 1].cumulativeCoveragePct
+    );
+  }
+});
+
+test('Pillar 2 (SwathPlanSpec SSOT & Canonical JettingJob Round-Trip): buildJettingJobExport round-trips column_tick <= encoderGridStepUm * 0.5', () => {
+  const c = baseControls(preset400);
+  const snap = solveCoupledTwin(preset400, c);
+  assert.ok(snap.swathPlan, 'CoupledTwinSnapshot must expose swathPlan SSOT');
+  assert.equal(snap.swathPlan.patternSource, 'synthetic');
+
+  const job = buildJettingJobExport(snap);
+  const stepUm = snap.triggerSync.encoderGridStepUm;
+  const dieHalfX = snap.substrate.dieHalfX;
+
+  const mainDots = snap.scale4.dots.filter((d) => !d.isSatellite);
+  const exportedEvents = job.passes.flatMap((p) => p.events);
+  assert.equal(exportedEvents.length, mainDots.length);
+
+  for (let i = 0; i < Math.min(40, mainDots.length); i += 1) {
+    const dot = mainDots[i];
+    const tick = nominalXMmToColumnTick(dot.nominalXMm, dieHalfX, stepUm);
+    const roundTripXMm = columnTickToNominalXMm(tick, dieHalfX, stepUm);
+    const errUm = Math.abs(roundTripXMm - dot.nominalXMm) * 1000;
+    assert.ok(
+      errUm <= stepUm * 0.5 + 1e-6,
+      `Round-trip X error ${errUm.toFixed(3)} um exceeds 0.5 * step (${stepUm * 0.5} um)`
+    );
+  }
+
+  // Verify nozzleIndexToNominalYMm consistency with scale2 physical nozzle array
+  const pitchMm = snap.scale2.imperialPitchUm / 1000;
+  for (const idx of [0, 255, 256, 511]) {
+    assert.ok(
+      Math.abs(nozzleIndexToNominalYMm(idx, 512, pitchMm) - snap.scale2.nozzles[idx].yMm) < 1e-6
+    );
+  }
+});
+
+test('Pillar 2 (JettingJob Replay): importedJob replays exact events & pass indices inside active die and 0.80 mm ROI', () => {
+  const sampleJob = JSON.parse(
+    fs.readFileSync(path.join(ROOT, 'examples/sample_hybrid_edge_lock_job.json'), 'utf8')
+  );
+  const totalJsonEvents = sampleJob.passes.reduce((acc, p) => acc + p.events.length, 0);
+
+  const c = {
+    ...baseControls(preset400),
+    dryZoneSpanMm: sampleJob.stage.dry_zone_span_mm ?? 4.2,
+    importedJob: sampleJob,
+  };
+  const snap = solveCoupledTwin(preset400, c);
+
+  assert.equal(snap.swathPlan.patternSource, 'imported_job');
+  assert.ok(snap.swathPlan.importedJobEvents);
+  assert.equal(snap.swathPlan.importedJobEvents.length, totalJsonEvents);
+  assert.equal(snap.swathPlan.passCount, sampleJob.passes.length);
+
+  const mainDots = snap.scale4.dots.filter((d) => !d.isSatellite);
+  assert.equal(mainDots.length, totalJsonEvents);
+
+  const expectedPassIndices = sampleJob.passes.map((p) => p.pass_index);
+  assert.deepEqual(
+    snap.scale4.passSummaries.map((s) => s.passIndex),
+    expectedPassIndices
+  );
+  assert.equal(snap.scale4.passSummaries.length, snap.swathPlan.passCount);
+
+  for (const d of snap.scale4.dots) {
+    assert.ok(
+      Math.abs(d.xMm) <= snap.substrate.dieHalfX && Math.abs(d.yMm) <= snap.substrate.dieHalfY,
+      `Imported job dot (${d.xMm.toFixed(3)}, ${d.yMm.toFixed(3)}) outside active die`
+    );
+    assert.ok(
+      Math.abs(d.xMm) <= 0.40 && Math.abs(d.yMm) <= 0.40,
+      `Imported job dot (${d.xMm.toFixed(3)}, ${d.yMm.toFixed(3)}) outside default 0.80 mm ROI`
+    );
+  }
+
+  for (let i = 1; i < snap.scale4.passSummaries.length; i += 1) {
+    assert.ok(
+      snap.scale4.passSummaries[i].cumulativeCoveragePct >=
+        snap.scale4.passSummaries[i - 1].cumulativeCoveragePct
+    );
+  }
 });
 
 console.log(`✅ All ${passed} seven-domain orthogonal architecture & compliance tests PASSED!`);

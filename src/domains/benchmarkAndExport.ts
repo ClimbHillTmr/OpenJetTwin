@@ -11,9 +11,8 @@ import type {
 } from '../contracts/index.ts';
 import {
   clamp,
-  GOLDEN_RATIO_CONJUGATE,
+  nominalXMmToColumnTick,
   resolveEncoderAndTdmTiming,
-  resolvePaletteDpd,
 } from './sharedPrimitives.ts';
 
 /**
@@ -187,25 +186,16 @@ export function runThreeStrategyBenchmarkWithSolver(
  * Exports current realized multi-pass schedule conforming strictly to `schemas/jetting_job.schema.json`.
  */
 export function buildJettingJobExport(snapshot: CoupledTwinSnapshot): JettingJob {
-  const { preset, controls, scale2, scale4 } = snapshot;
-  const palette = resolvePaletteDpd(controls.bppMode, preset.waveform.palette_dpd);
+  const { preset, controls, substrate, swathPlan, triggerSync, scale4 } = snapshot;
+  const palette = swathPlan.paletteDpd;
 
   const passesMap = new Map<number, JettingPassEvent>();
-  for (let p = 0; p < scale4.passCount; p += 1) {
-    const subShift = controls.moireFreeStepping
-      ? Number(
-          (((p * GOLDEN_RATIO_CONJUGATE) % 1) * scale2.imperialPitchUm).toFixed(3)
-        )
-      : Number(
-          (
-            Math.round((p * scale2.imperialPitchUm) / (scale4.passCount * 10)) * 10
-          ).toFixed(3)
-        );
-    passesMap.set(p, {
-      pass_index: p,
-      direction: p % 2 === 0 ? '+X' : '-X',
-      y_subpixel_shift_um: subShift,
-      palette_dpd: palette,
+  for (const passDesc of swathPlan.passes) {
+    passesMap.set(passDesc.passIndex, {
+      pass_index: passDesc.passIndex,
+      direction: passDesc.direction,
+      y_subpixel_shift_um: Number(passDesc.subpixelShiftUm.toFixed(3)),
+      palette_dpd: [...palette],
       events: [],
     });
   }
@@ -214,17 +204,18 @@ export function buildJettingJobExport(snapshot: CoupledTwinSnapshot): JettingJob
     if (d.isSatellite) continue;
     const passObj = passesMap.get(d.passIndex);
     if (!passObj) continue;
-    const colTick = Math.max(0, Math.round(((d.nominalXMm + 5.0) / 10.0) * 140));
+    const colTick = nominalXMmToColumnTick(
+      d.nominalXMm,
+      substrate.dieHalfX,
+      triggerSync.encoderGridStepUm
+    );
     const nozIdx = clamp(
-      Math.round(((d.nominalYMm + 4.0) * 1000) / scale2.imperialPitchUm) +
-        Math.floor(preset.geometry.nozzle_count * 0.4),
+      d.nozzleIndex,
       0,
       preset.geometry.nozzle_count - 1
     );
-    const levelCode = Math.max(
-      1,
-      palette.indexOf(d.dpd) > 0 ? palette.indexOf(d.dpd) : 1
-    );
+    const paletteIdx = palette.indexOf(d.dpd);
+    const levelCode = paletteIdx > 0 ? paletteIdx : Math.max(1, d.dpd);
     passObj.events.push([colTick, nozIdx, levelCode]);
   }
 

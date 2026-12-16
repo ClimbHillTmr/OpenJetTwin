@@ -143,7 +143,7 @@ export function compileBmpSwathPassPlan(
         : controls.strategy === 'hybrid_edge_lock'
           ? 2
           : 1;
-  const passCount = singleRowMode ? basePassCount * 2 : basePassCount;
+  const passCount = singleRowMode ? basePassCount * rows : basePassCount;
 
   const estDotsMultiplier = controls.strategy === 'fine_multipass' ? 1.8 : 1.15;
   const rawEstDots = Math.max(1, nonzeroPixels * estDotsMultiplier);
@@ -204,24 +204,40 @@ export function compileBmpSwathPassPlan(
     0,
     nNozzles - 1
   );
+  const actualSpan = Math.max(1, Math.min(activeSwathSpan, nNozzles - startNoz));
+  const erLoOfJ = new Int32Array(actualSpan);
+  const erHiOfJ = new Int32Array(actualSpan);
 
-  for (let j = 0; j < activeSwathSpan; j += 1) {
+  for (let j = 0; j < actualSpan; j += 1) {
     const nozIdx = startNoz + j;
-    if (nozIdx >= nNozzles) break;
-    const er = clamp(
-      Math.floor((j / Math.max(1, activeSwathSpan)) * effectiveRows),
+    const erLo = clamp(
+      Math.floor((j / actualSpan) * effectiveRows),
       0,
       effectiveRows - 1
     );
-    const duty = effectiveCols > 0 ? rowActiveCounts[er] / effectiveCols : 0;
+    const erHi = clamp(
+      Math.max(erLo + 1, Math.floor(((j + 1) / actualSpan) * effectiveRows)),
+      erLo + 1,
+      effectiveRows
+    );
+    erLoOfJ[j] = erLo;
+    erHiOfJ[j] = erHi;
+
+    let activeSum = 0;
+    let dpdSum = 0;
+    for (let er = erLo; er < erHi; er += 1) {
+      activeSum += rowActiveCounts[er];
+      dpdSum += rowDpdSums[er];
+    }
+    const rowSpanCount = erHi - erLo;
+    const duty =
+      effectiveCols > 0 ? activeSum / (effectiveCols * rowSpanCount) : 0;
     perNozzleDutyOverride[nozIdx] = duty;
     perNozzleRepDpdOverride[nozIdx] =
-      rowActiveCounts[er] > 0
+      activeSum > 0
         ? clamp(
             Math.round(
-              controls.strategy === 'fine_multipass'
-                ? 1
-                : rowDpdSums[er] / rowActiveCounts[er]
+              controls.strategy === 'fine_multipass' ? 1 : dpdSum / activeSum
             ),
             1,
             6
@@ -229,11 +245,80 @@ export function compileBmpSwathPassPlan(
         : 0;
   }
 
+  // In single-row collinear mode only row-0 nozzles fire across interleaved passes;
+  // pool each collinear group's duty onto its row-0 nozzle so manifold & dot-mask stay aligned.
+  if (singleRowMode) {
+    const endNoz = startNoz + actualSpan - 1;
+    const firstBase = Math.max(0, startNoz - (startNoz % rows));
+    for (let base = firstBase; base <= endNoz; base += rows) {
+      let sumDuty = 0;
+      let maxRepDpd = 0;
+      let count = 0;
+      for (let sub = 0; sub < rows; sub += 1) {
+        const k = base + sub;
+        if (k >= startNoz && k <= endNoz) {
+          sumDuty += perNozzleDutyOverride[k];
+          if (perNozzleRepDpdOverride[k] > maxRepDpd) {
+            maxRepDpd = perNozzleRepDpdOverride[k];
+          }
+          count += 1;
+        }
+      }
+      for (let sub = 0; sub < rows; sub += 1) {
+        const k = base + sub;
+        if (k < nNozzles) {
+          perNozzleDutyOverride[k] = sub === 0 && count > 0 ? sumDuty / count : 0;
+          perNozzleRepDpdOverride[k] = sub === 0 ? maxRepDpd : 0;
+        }
+      }
+    }
+  }
+
+  // Compute exact sampled-row -> nozzle index mapping from the identical swath span
+  const rowNozzleMap = new Int32Array(nRows);
+  for (let rowIdx = 0; rowIdx < nRows; rowIdx += 1) {
+    const er0 = Math.min(effectiveRows - 1, rowIdx * strideY);
+    const er1 = Math.min(effectiveRows, er0 + strideY);
+    const erMid = 0.5 * (er0 + er1 - 1);
+    const jIdeal = clamp(
+      Math.round(((erMid + 0.5) / Math.max(1, effectiveRows)) * actualSpan - 0.5),
+      0,
+      actualSpan - 1
+    );
+
+    let bestActiveJ = -1;
+    let bestActiveDist = Infinity;
+    let bestSpanJ = jIdeal;
+    let bestSpanDist = Infinity;
+
+    for (let j = 0; j < actualSpan; j += 1) {
+      if (erHiOfJ[j] <= er0 || erLoOfJ[j] >= er1) continue;
+      const d = Math.abs(j - jIdeal);
+      if (d < bestSpanDist) {
+        bestSpanDist = d;
+        bestSpanJ = j;
+      }
+      const candidateNoz = startNoz + j;
+      const mappedNoz = singleRowMode
+        ? clamp(candidateNoz - (candidateNoz % rows), 0, nNozzles - 1)
+        : candidateNoz;
+      if (perNozzleDutyOverride[mappedNoz] > 0 && d < bestActiveDist) {
+        bestActiveDist = d;
+        bestActiveJ = j;
+      }
+    }
+
+    const chosenRawNoz = startNoz + (bestActiveJ >= 0 ? bestActiveJ : bestSpanJ);
+    rowNozzleMap[rowIdx] = singleRowMode
+      ? clamp(chosenRawNoz - (chosenRawNoz % rows), 0, nNozzles - 1)
+      : chosenRawNoz;
+  }
+
   // 5. Build pass descriptors
   const passes: PlannedPassDescriptor[] = [];
   for (let p = 0; p < passCount; p += 1) {
-    const logicalPass = singleRowMode ? Math.floor(p / 2) : p;
-    const rowInterleaveSubPass = singleRowMode ? p % 2 : 0;
+    const logicalPass = singleRowMode ? Math.floor(p / rows) : p;
+    const rowInterleaveSubPass = singleRowMode ? p % rows : 0;
     const dirSign: 1 | -1 = p % 2 === 0 ? 1 : -1;
     const direction: '+X' | '-X' = dirSign > 0 ? '+X' : '-X';
 
@@ -336,6 +421,7 @@ export function compileBmpSwathPassPlan(
   };
 
   return {
+    patternSource: 'bmp',
     singleRowMode,
     basePassCount,
     passCount,
@@ -349,6 +435,8 @@ export function compileBmpSwathPassPlan(
     bmpSummary,
     perNozzleDutyOverride,
     perNozzleRepDpdOverride,
+    resolveNozzleIndexForRow: (rowIdx: number, _pass: PlannedPassDescriptor): number =>
+      rowNozzleMap[clamp(Math.round(rowIdx), 0, nRows - 1)],
     resolveNominalXMm: (colIdx: number, xShiftPassMm: number) =>
       xOriginMm + colIdx * colSpacingMm + xShiftPassMm,
     resolveNominalYMm: (rowIdx: number, subpixelShiftUm: number) =>

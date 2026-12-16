@@ -50,6 +50,8 @@ export interface StageMotionWindowResult {
   headYawArcsec: number;
   /** Orthogonal cross-scan Y row splitting L_row * sin(theta_yaw) [um] (0 in single-row collinear mode) */
   yawYsplitUm: number;
+  /** Full multi-row array span (rows - 1) * L_row * |sin(theta_yaw)| [um] */
+  yawArraySpanUm?: number;
   /** Alternating [narrow, wide] cross-scan track pitch pair [um] */
   oddEvenPitchPairUm: [number, number];
   /** Peak along-scan X tilt across active die half-width dieHalfY * sin(theta_yaw) [um] */

@@ -18,7 +18,12 @@ import type {
 } from './printhead.contract.ts';
 import type { StageMotionWindowResult } from './stage.contract.ts';
 import type { SubstrateLayoutMode, SubstratePresetId } from './substrate.contract.ts';
-import type { StrategyTag, TriggerSyncResult } from './trigger.contract.ts';
+import type {
+  JettingJob,
+  StrategyTag,
+  SwathPlanSpec,
+  TriggerSyncResult,
+} from './trigger.contract.ts';
 
 export interface LandedDropletPoint {
   id: number;
@@ -45,6 +50,15 @@ export interface LandedDropletPoint {
   inKeepout: boolean;
   standoffGapMm: number;
   flightTimeUs: number;
+}
+
+export interface PassBallisticsSummary {
+  passIndex: number;
+  direction: '+X' | '-X';
+  dropCount: number;
+  activeNozzleMin: number;
+  activeNozzleMax: number;
+  cumulativeCoveragePct: number;
 }
 
 export interface Scale4BallisticsResult {
@@ -86,6 +100,7 @@ export interface Scale4BallisticsResult {
   mesaCoverageCvPct: number;
   passCount: number;
   fieldCycleTimeS: number;
+  passSummaries: PassBallisticsSummary[];
   dots: LandedDropletPoint[];
 }
 
@@ -165,6 +180,8 @@ export interface TwinControlState {
   customMisdirectedNozzles?: number[];
   /** Optional imported or synthetic `.bmp` raster driving coupled 7-domain simulation */
   bmpConfig?: BmpSimulationConfig;
+  /** Optional imported `JettingJob` JSON replaying explicit per-pass `[tick, nozzle, level]` events */
+  importedJob?: JettingJob;
 }
 
 export interface CoupledTwinSnapshot {
@@ -172,6 +189,7 @@ export interface CoupledTwinSnapshot {
   preset: PrintheadPreset;
   controls: TwinControlState;
   substrate: import('./substrate.contract.ts').SubstrateFieldGeometry;
+  swathPlan: SwathPlanSpec;
   bmpSummary?: BmpSimulationSummary;
   scale1: Scale1AcousticsResult;
   scale2: Scale2ManifoldResult;

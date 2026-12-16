@@ -3,4 +3,9 @@ export {
   mapBmpPixelToDpd,
   resolveEffectiveBmpPolarity,
 } from './bmpSwathCompiler.ts';
-export { compileSwathPassPlan } from './swathPlanner.ts';
+export {
+  columnTickToNominalXMm,
+  compileSwathPassPlan,
+  nominalXMmToColumnTick,
+  nozzleIndexToNominalYMm,
+} from './swathPlanner.ts';

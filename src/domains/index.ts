@@ -40,9 +40,12 @@ import {
   TYPICAL_YAW_SPLIT_PRESET,
 } from './metrology/index.ts';
 import {
+  columnTickToNominalXMm,
   compileBmpSwathPassPlan,
   compileSwathPassPlan,
   mapBmpPixelToDpd,
+  nominalXMmToColumnTick,
+  nozzleIndexToNominalYMm,
   resolveEffectiveBmpPolarity,
 } from './planner/index.ts';
 import {
@@ -87,6 +90,7 @@ export {
   buildReproduceDefectPatch,
   buildStageTrajectoryProfile,
   clamp,
+  columnTickToNominalXMm,
   compileBmpSwathPassPlan,
   compileSwathPassPlan,
   computeAcousticCoupling,
@@ -106,7 +110,9 @@ export {
   mapBmpPixelToDpd,
   maxDpdForBpp,
   mergeOverdriveSplashClusters,
+  nominalXMmToColumnTick,
   normalizeZero,
+  nozzleIndexToNominalYMm,
   resolveEffectiveBmpPolarity,
   resolveEncoderAndTdmTiming,
   resolvePaletteDpd,
@@ -240,6 +246,7 @@ export function solveCoupledTwin(
     preset,
     controls,
     substrate,
+    swathPlan,
     bmpSummary: swathPlan.bmpSummary,
     scale1,
     scale2,

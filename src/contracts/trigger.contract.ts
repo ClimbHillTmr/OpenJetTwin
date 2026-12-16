@@ -54,7 +54,19 @@ export interface PlannedPassDescriptor {
   xShiftPassMm: number;
 }
 
+export type SwathPatternSource = 'synthetic' | 'bmp' | 'imported_job';
+
+export interface ImportedJobEvent {
+  passIndex: number;
+  direction: '+X' | '-X';
+  ySubpixelShiftUm: number;
+  columnTick: number;
+  nozzleIndex: number;
+  dpd: number;
+}
+
 export interface SwathPlanSpec {
+  patternSource: SwathPatternSource;
   singleRowMode: boolean;
   basePassCount: number;
   passCount: number;
@@ -70,8 +82,10 @@ export interface SwathPlanSpec {
   perNozzleDutyOverride?: Float64Array;
   /** Optional per-nozzle representative dpd [0 .. 6] derived from active BMP raster */
   perNozzleRepDpdOverride?: Uint8Array;
+  resolveNozzleIndexForRow: (rowIdx: number, pass: PlannedPassDescriptor) => number;
   resolveNominalXMm?: (colIdx: number, xShiftPassMm: number) => number;
   resolveNominalYMm?: (rowIdx: number, subpixelShiftUm: number) => number;
+  importedJobEvents?: ImportedJobEvent[];
   decideFireDpd: (
     logicalPass: number,
     rowIdx: number,

@@ -5,6 +5,7 @@ import type {
   StageTargetBounds,
   TwinControlState,
 } from '../../contracts/index.ts';
+import { clamp } from '../sharedPrimitives.ts';
 import { buildStageTrajectoryProfile } from './stageTrajectory.ts';
 
 /**
@@ -46,6 +47,10 @@ export function solveStageMotionWindow(
 
   const yawYsplitUm =
     !singleRowMode && rows > 1 ? rowOffsetMm * 1000 * Math.abs(sinYaw) : 0;
+  const yawArraySpanUm =
+    !singleRowMode && rows > 1
+      ? (rows - 1) * rowOffsetMm * 1000 * Math.abs(sinYaw)
+      : 0;
   const pCosUm = imperialPitchUm * cosYaw;
   const pNarrowUm = Math.max(2.0, pCosUm - yawYsplitUm);
   const pWideUm = pCosUm + yawYsplitUm;
@@ -63,8 +68,9 @@ export function solveStageMotionWindow(
     row: number,
     nominalYMm: number
   ): NozzleYawPoseOffset => {
+    const clampedRow = clamp(row, 0, rows - 1);
     const effectiveBankXMm =
-      !singleRowMode && rows > 1 ? (row - (rows - 1) * 0.5) * rowOffsetMm : 0;
+      !singleRowMode && rows > 1 ? (clampedRow - (rows - 1) * 0.5) * rowOffsetMm : 0;
     const yawYShiftUm =
       effectiveBankXMm * 1000 * sinYaw + nominalYMm * 1000 * (cosYaw - 1);
     const yawXShiftUm =
@@ -83,6 +89,7 @@ export function solveStageMotionWindow(
     headYawDeg,
     headYawArcsec,
     yawYsplitUm,
+    yawArraySpanUm,
     oddEvenPitchPairUm,
     swathXTiltPeakUm,
     fieldCycleTimeS,

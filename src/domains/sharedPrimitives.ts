@@ -107,3 +107,40 @@ export function resolveEncoderAndTdmTiming(
     tdmSinglePhaseSlotUs: null,
   };
 }
+
+/**
+ * Canonical mapping from JettingJob optical encoder `column_tick` to nominal X [mm]
+ * anchored at the active die left edge (`-dieHalfXMm`).
+ */
+export function columnTickToNominalXMm(
+  columnTick: number,
+  dieHalfXMm: number,
+  encoderGridStepUm: number
+): number {
+  const stepMm = Math.max(1e-4, encoderGridStepUm) / 1000;
+  return -dieHalfXMm + columnTick * stepMm;
+}
+
+/**
+ * Canonical inverse mapping from nominal X [mm] to nearest optical encoder `column_tick`.
+ */
+export function nominalXMmToColumnTick(
+  nominalXMm: number,
+  dieHalfXMm: number,
+  encoderGridStepUm: number
+): number {
+  const stepMm = Math.max(1e-4, encoderGridStepUm) / 1000;
+  return Math.round((nominalXMm + dieHalfXMm) / stepMm);
+}
+
+/**
+ * Canonical mapping from physical printhead `nozzle_index` (0 .. nozzleCount - 1)
+ * centered symmetrically on the active die to nominal Y [mm].
+ */
+export function nozzleIndexToNominalYMm(
+  nozzleIndex: number,
+  nozzleCount: number,
+  nominalPitchMm: number
+): number {
+  return (nozzleIndex - (Math.max(1, nozzleCount) - 1) * 0.5) * nominalPitchMm;
+}

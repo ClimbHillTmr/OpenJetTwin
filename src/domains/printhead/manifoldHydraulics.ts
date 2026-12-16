@@ -179,7 +179,7 @@ export function solveScale2ManifoldAndCrosstalk(
       if (faultTypes[k] === 'dead' || airIngested) continue;
 
       const d = clamp(bmpDuty[k], 0, 1);
-      if (d >= 0.015) {
+      if (d > 0) {
         patternEnabledMask[k] = 1;
         activeMask[k] = 1;
         activeNozzleCount += 1;
@@ -415,7 +415,7 @@ export function solveScale2ManifoldAndCrosstalk(
     const weakVolFactor = faultType === 'weak' ? 0.72 : faultType === 'dead' ? 0 : 1.0;
     const weakVelFactor = faultType === 'weak' ? 0.81 : faultType === 'dead' ? 0 : 1.0;
     const rowVelTrimFactor =
-      !singleRowMode && rows > 1 && row === 1
+      !singleRowMode && rows > 1 && row % 2 === 1
         ? clamp(1.0 + interRowVelPct / 100, 0.72, 1.28)
         : 1.0;
 

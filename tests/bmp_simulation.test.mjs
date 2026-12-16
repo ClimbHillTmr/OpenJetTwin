@@ -163,3 +163,57 @@ test('Coupled 7-Domain BMP Simulation: Fine/Fast/Hybrid morphological edge-locki
   assert.ok(largeSnap.scale4.dots.length > 500 && largeSnap.scale4.dots.length <= 5500);
   assert.ok(largeSnap.scale4.keepoutViolationCount > 0);
 });
+
+test('Pillar 2 (BMP Nozzle Alignment & Pass Summaries): resolveNozzleIndexForRow aligns fired dots with perNozzleDutyOverride and populates passSummaries', () => {
+  for (const tplId of ['micro_trench_mesa', 'asymmetric_manifold_stress']) {
+    const tpl = BUILTIN_BMP_TEMPLATES.find((t) => t.id === tplId);
+    assert.ok(tpl);
+    const raster = parseBmpArrayBuffer(tpl.buildBuffer(), tpl.fileName);
+
+    for (const rowMode of ['dual_row', 'single_row_collinear']) {
+      const snap = solveCoupledTwin(preset400, {
+        ...createBaseControls({
+          enabled: true,
+          raster,
+          polarity: 'auto',
+          transposeXY: false,
+          scalingMode: 'fit_active_zone',
+        }),
+        rowMode,
+      });
+
+      assert.ok(snap.swathPlan, 'snapshot.swathPlan must exist');
+      assert.equal(snap.swathPlan.patternSource, 'bmp');
+      assert.equal(typeof snap.swathPlan.resolveNozzleIndexForRow, 'function');
+      assert.ok(snap.swathPlan.perNozzleDutyOverride);
+
+      const mainDots = snap.scale4.dots.filter((d) => !d.isSatellite);
+      assert.ok(mainDots.length > 100);
+
+      let alignedCount = 0;
+      for (const d of mainDots) {
+        if ((snap.swathPlan.perNozzleDutyOverride[d.nozzleIndex] ?? 0) > 0) {
+          alignedCount += 1;
+        }
+      }
+      const alignedFrac = alignedCount / mainDots.length;
+      assert.ok(
+        alignedFrac > 0.9,
+        `Expected > 90% BMP dots to hit nozzles with perNozzleDutyOverride > 0 (${tplId}, ${rowMode}), got ${(alignedFrac * 100).toFixed(1)}%`
+      );
+
+      for (let r = 0; r < snap.swathPlan.nRows; r += 1) {
+        const mappedNoz = snap.swathPlan.resolveNozzleIndexForRow(r, snap.swathPlan.passes[0]);
+        assert.ok(mappedNoz >= 0 && mappedNoz < preset400.geometry.nozzle_count);
+      }
+
+      assert.equal(snap.scale4.passSummaries.length, snap.swathPlan.passCount);
+      for (let i = 1; i < snap.scale4.passSummaries.length; i += 1) {
+        assert.ok(
+          snap.scale4.passSummaries[i].cumulativeCoveragePct >=
+            snap.scale4.passSummaries[i - 1].cumulativeCoveragePct
+        );
+      }
+    }
+  }
+});
