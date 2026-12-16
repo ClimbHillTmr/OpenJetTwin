@@ -173,7 +173,7 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
   const singleRowMode = rows > 1 && snapshot.controls.rowMode === 'single_row_collinear';
 
   return (
-    <section className="ojt-card flex flex-col overflow-hidden relative">
+    <section className="ojt-card flex-1 min-h-0 flex flex-col overflow-hidden relative">
       <div className="ojt-viewport-head flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
         <div className="flex items-center gap-2.5">
           <span className="ojt-pill-accent font-mono text-[10.5px] font-bold px-1.5 py-0.5">

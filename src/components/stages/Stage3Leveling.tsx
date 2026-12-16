@@ -313,16 +313,22 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     };
   }, [activeLens, web3dScale]);
 
-  // Sync Micro-Film geometry & theme when state updates
+  // Sync Micro-Film theme without redundant geometry rebuild during playback
   useEffect(() => {
     const handles = microHandlesRef.current;
     if (!handles || activeLens !== 'web3d' || web3dScale !== 'micro') return;
     updateMicroFilmTheme(handles, isNight);
+  }, [activeLens, isNight, web3dScale]);
+
+  // Static Micro-Film geometry sync when paused (rAF loop drives playback directly)
+  useEffect(() => {
+    const handles = microHandlesRef.current;
+    if (!handles || activeLens !== 'web3d' || web3dScale !== 'micro' || playing) return;
     updateMicroFilmGeometry(handles, levelingField, frame, {
       axis: sliceAxis,
       index: sliceIndex,
     });
-  }, [activeLens, frame, isNight, levelingField, sliceAxis, sliceIndex, web3dScale]);
+  }, [activeLens, frame, isNight, levelingField, playing, sliceAxis, sliceIndex, web3dScale]);
 
   // Glitch-free timeline playback loop (depends ONLY on [playing])
   useEffect(() => {
@@ -384,10 +390,25 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     });
   };
 
+  const togglePlayback = () => {
+    setPlaying((prev) => {
+      const next = !prev;
+      if (next && dryCuredRef.current) {
+        dryCuredRef.current = false;
+        setDryCured(false);
+      }
+      return next;
+    });
+  };
+
   const scrubTimeline = (nextTMs: number) => {
     const clamped = Math.max(0, Math.min(2000, Math.round(nextTMs)));
     tMsRef.current = clamped;
     setTMs(clamped);
+    if (dryCuredRef.current) {
+      dryCuredRef.current = false;
+      setDryCured(false);
+    }
     setPlaying(false);
   };
 
@@ -612,7 +633,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setPlaying((p) => !p)}
+                  onClick={togglePlayback}
                   className="ojt-btn !px-2 !py-1"
                   aria-label={playing ? (zh ? '暂停流平回放' : 'Pause leveling') : zh ? '播放流平演化' : 'Play leveling'}
                 >
@@ -1000,7 +1021,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                 <div className="ojt-hud-glass absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1 rounded-lg px-2 py-1 text-[10.5px]">
                   <button
                     type="button"
-                    onClick={() => setPlaying((p) => !p)}
+                    onClick={togglePlayback}
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition"
                     style={{
                       backgroundColor: 'var(--accent-soft)',
