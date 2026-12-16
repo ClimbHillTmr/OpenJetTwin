@@ -391,14 +391,12 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   };
 
   const togglePlayback = () => {
-    setPlaying((prev) => {
-      const next = !prev;
-      if (next && dryCuredRef.current) {
-        dryCuredRef.current = false;
-        setDryCured(false);
-      }
-      return next;
-    });
+    const next = !playing;
+    if (next && (dryCured || dryCuredRef.current)) {
+      dryCuredRef.current = false;
+      setDryCured(false);
+    }
+    setPlaying(next);
   };
 
   const scrubTimeline = (nextTMs: number) => {

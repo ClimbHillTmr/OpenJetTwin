@@ -19,7 +19,7 @@
   "scripts": {
     "dev": "vite",
     "audit:compliance": "node scripts/audit_compliance.mjs",
-    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs",
     "build": "npm run audit:compliance && tsc -b && vite build",
     "preview": "vite preview"
   },

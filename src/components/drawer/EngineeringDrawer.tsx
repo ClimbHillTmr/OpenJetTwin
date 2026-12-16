@@ -323,6 +323,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
     const reader = new FileReader();
     reader.onload = () => processImportContent(file.name, String(reader.result ?? ''));
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const stageWarn = !stageWindow.isConstantVelocityCleared || scale3.status !== 'safe';
@@ -828,7 +829,7 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
               'metrology',
               Crosshair,
               zh ? '4. 真实点阵逆向标定与共聚焦' : '4. Dot-Matrix Inverse Metrology',
-              metrology.alignmentGrade.replace('_', ' '),
+              metrology.alignmentGrade.replaceAll('_', ' '),
               metroWarn
             )}
             {openAccordions.metrology && (

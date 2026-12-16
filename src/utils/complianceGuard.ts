@@ -152,10 +152,10 @@ export function validateAndSanitizeImport(
         valid: false,
         kind: 'unknown',
         errors: [
-          '检测到 .bmp 位图文件：请点击顶栏「导入 BMP / BMP Sim」按钮在位图模拟器中载入（JSON 导入入口仅接受喷头预设或工单文件）。',
+          '检测到 .bmp 位图文件：请切换至顶栏「02 打印方案」阶段左侧「图案来源」拖放区载入（工程抽屉 JSON 导入入口仅接受喷头预设或工单文件）。',
         ],
         warnings: [],
-        sanitizedNote: 'Redirect .bmp file to the dedicated BMP Raster Simulator modal.',
+        sanitizedNote: 'Redirect .bmp file to the Stage 2 (02 Print Plan) inline .BMP dropzone.',
       },
     };
   }
