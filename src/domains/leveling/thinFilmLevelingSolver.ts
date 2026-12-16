@@ -865,16 +865,31 @@ export function evaluateLevelingAtTime(
             continue;
           }
 
+          const hSelf = dryHeightNm[idx];
           const hL =
-            cx > 0 && clusterIds[idx - 1] === cid ? dryHeightNm[idx - 1] : 0;
+            cx > 0
+              ? clusterIds[idx - 1] === cid
+                ? dryHeightNm[idx - 1]
+                : 0
+              : hSelf;
           const hR =
-            cx + 1 < gridN && clusterIds[idx + 1] === cid ? dryHeightNm[idx + 1] : 0;
+            cx + 1 < gridN
+              ? clusterIds[idx + 1] === cid
+                ? dryHeightNm[idx + 1]
+                : 0
+              : hSelf;
           const hU =
-            ry > 0 && clusterIds[idx - gridN] === cid ? dryHeightNm[idx - gridN] : 0;
+            ry > 0
+              ? clusterIds[idx - gridN] === cid
+                ? dryHeightNm[idx - gridN]
+                : 0
+              : hSelf;
           const hD =
-            ry + 1 < gridN && clusterIds[idx + gridN] === cid
-              ? dryHeightNm[idx + gridN]
-              : 0;
+            ry + 1 < gridN
+              ? clusterIds[idx + gridN] === cid
+                ? dryHeightNm[idx + gridN]
+                : 0
+              : hSelf;
 
           const gx = hR - hL;
           const gy = hD - hU;

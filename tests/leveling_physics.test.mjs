@@ -265,12 +265,97 @@ test('3. Volume conservation (< 0.5%) across all regimes and with coffee-ring on
       assert.ok(withRing.volumeConservationErrorPct < 0.5);
       // Coffee-ring shifts solute outward inside wetted regions so peak dry height changes
       let maxDiff = 0;
-      for (let i = 0; i < withRing.dryHeightNm.length; i += 1) {
-        maxDiff = Math.max(maxDiff, Math.abs(withRing.dryHeightNm[i] - noRing.dryHeightNm[i]));
+      let borderSum = 0;
+      let borderCount = 0;
+      let interiorSum = 0;
+      let interiorCount = 0;
+      const gridN = field.gridN;
+      for (let ry = 0; ry < gridN; ry += 1) {
+        for (let cx = 0; cx < gridN; cx += 1) {
+          const i = ry * gridN + cx;
+          maxDiff = Math.max(maxDiff, Math.abs(withRing.dryHeightNm[i] - noRing.dryHeightNm[i]));
+          if (cx === 0 || cx === gridN - 1 || ry === 0 || ry === gridN - 1) {
+            borderSum += withRing.dryHeightNm[i];
+            borderCount += 1;
+          } else {
+            interiorSum += withRing.dryHeightNm[i];
+            interiorCount += 1;
+          }
+        }
       }
       assert.ok(maxDiff > 1.0, 'Coffee-ring modulation should visibly redistribute volatile solute');
+      const borderMean = borderSum / borderCount;
+      const interiorMean = interiorSum / interiorCount;
+      assert.ok(
+        borderMean <= interiorMean * 1.05,
+        `ROI border must not accumulate spurious coffee-ring spike: borderMean=${borderMean.toFixed(2)} nm vs interiorMean=${interiorMean.toFixed(2)} nm`
+      );
     }
   }
+
+  // Flat continuous sheet: zero ROI-border coffee-ring artifact
+  const flatN = 128;
+  const flatH0 = new Float32Array(flatN * flatN).fill(500);
+  const flatField = buildLevelingSpectralFieldFromHeightMap(flatH0, {
+    patchSizeMm: 0.8,
+    gammaMnM: 31.0,
+    muMpaS: 4.5,
+    nonVolatileSolidsRatio: 0.5,
+    pinningHalfLifeMs: 60,
+    finalEvapLossRatio: 0.5,
+  });
+  const flatRing = evaluateLevelingAtTime(flatField, 2000, {
+    coffeeRingEnabled: true,
+    dryCured: true,
+  });
+  let flatBorderMax = 0;
+  let flatBorderMin = Infinity;
+  for (let i = 0; i < flatRing.dryHeightNm.length; i += 1) {
+    flatBorderMax = Math.max(flatBorderMax, flatRing.dryHeightNm[i]);
+    flatBorderMin = Math.min(flatBorderMin, flatRing.dryHeightNm[i]);
+  }
+  assert.ok(
+    Math.abs(flatBorderMax - 250) < 1e-4 && Math.abs(flatBorderMin - 250) < 1e-4,
+    `Flat continuous sheet must remain uniform at 250 nm with coffee-ring enabled, got [${flatBorderMin}, ${flatBorderMax}]`
+  );
+
+  // Interior puddle with in-bounds dry contact line: genuine coffee-ring perimeter ridge
+  const puddleH0 = new Float32Array(flatN * flatN);
+  for (let ry = 32; ry < 96; ry += 1) {
+    for (let cx = 32; cx < 96; cx += 1) {
+      puddleH0[ry * flatN + cx] = 500;
+    }
+  }
+  const puddleField = buildLevelingSpectralFieldFromHeightMap(puddleH0, {
+    patchSizeMm: 0.8,
+    gammaMnM: 31.0,
+    muMpaS: 4.5,
+    nonVolatileSolidsRatio: 0.5,
+    pinningHalfLifeMs: 60,
+    finalEvapLossRatio: 0.5,
+  });
+  const puddleRing = evaluateLevelingAtTime(puddleField, 2000, {
+    coffeeRingEnabled: true,
+    dryCured: true,
+  });
+  assert.ok(puddleRing.volumeConservationErrorPct < 0.1);
+  let perimSum = 0;
+  let perimCount = 0;
+  for (let ry = 32; ry < 96; ry += 1) {
+    for (let cx = 32; cx < 96; cx += 1) {
+      if (cx === 32 || cx === 95 || ry === 32 || ry === 95) {
+        perimSum += puddleRing.dryHeightNm[ry * flatN + cx];
+        perimCount += 1;
+      }
+    }
+  }
+  const perimMean = perimSum / perimCount;
+  const centerVal = puddleRing.dryHeightNm[64 * flatN + 64];
+  assert.ok(
+    perimMean > centerVal * 1.05,
+    `Expected real contact-line perimeter ridge > center (${perimMean.toFixed(1)} vs ${centerVal.toFixed(1)} nm)`
+  );
+  assert.equal(puddleRing.dryHeightNm[0], 0);
 });
 
 test('4. Isolated hydrophobic dome protection (Review Focus #1): high_dome_glass (32 deg, dpd=1) stays pinned with 0% planarization and 0 nm dry gaps', () => {
