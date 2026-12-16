@@ -1,7 +1,11 @@
 import type {
   CoupledTwinSnapshot,
   LandedDropletPoint,
+  NozzleChannelState,
   PlannedPassDescriptor,
+  PrintheadPreset,
+  StrategyTag,
+  TwinControlState,
 } from '../../contracts/index.ts';
 import {
   clamp,
@@ -12,6 +16,97 @@ import {
 import type { getCanvasPalette } from '../../utils/themeAndI18n.ts';
 
 type CanvasPalette = ReturnType<typeof getCanvasPalette>;
+
+/**
+ * Aligns BMP preview & underlay quantization levels identically with `bmpSwathCompiler.ts`
+ * so `fine_multipass` preserves 4-level (0..4 dpd) multi-pass accumulation instead of clamping to 1 dpd.
+ */
+export function resolveBmpQuantMaxLevels(
+  controls: Pick<TwinControlState, 'strategy' | 'dpd' | 'bppMode'>,
+  preset: PrintheadPreset
+): number {
+  const paletteDpd = resolvePaletteDpd(controls.bppMode, preset.waveform.palette_dpd);
+  const hwMaxDpd = maxDpdForBpp(controls.bppMode, paletteDpd);
+  return controls.strategy === 'fine_multipass'
+    ? 4
+    : Math.max(1, Math.min(controls.dpd, hwMaxDpd));
+}
+
+/**
+ * Computes the highest dpd bin index to render in Stage 2's histogram without truncating
+ * 4 dpd under `fine_multipass` or 4..6 dpd events under `importedJob`.
+ */
+export function resolveHistogramVisibleMaxDpd(
+  quantMaxLevels: number,
+  bins: readonly number[]
+): number {
+  let highestNonZero = 0;
+  for (let d = 0; d < bins.length; d += 1) {
+    if ((bins[d] ?? 0) > 0) highestNonZero = d;
+  }
+  return Math.min(Math.max(0, bins.length - 1), Math.max(3, quantMaxLevels, highestNonZero));
+}
+
+/**
+ * Guards Control 6 (`Edge Guard Band`) so clicking the already-locked `Edge-Lock` button
+ * preserves `fine_multipass` instead of silently mutating it into `hybrid_edge_lock`.
+ */
+export function resolveEdgeGuardStrategyTransition(
+  currentStrategy: StrategyTag,
+  targetMode: 'auto_locked' | 'uniform',
+  isImportedJob: boolean
+): StrategyTag | null {
+  if (targetMode === 'auto_locked') {
+    if (!isImportedJob && (currentStrategy === 'hybrid_edge_lock' || currentStrategy === 'fine_multipass')) {
+      return null;
+    }
+    return 'hybrid_edge_lock';
+  }
+  if (!isImportedJob && currentStrategy === 'fast_singlepass') {
+    return null;
+  }
+  return 'fast_singlepass';
+}
+
+/**
+ * In `single_row_collinear` mode, `swathPlanner.ts` and `bmpSwathCompiler.ts` always fire
+ * Row 0 nozzles (`ni % rows === 0`) across all interleaved passes while stepping Y.
+ */
+export function resolveCarriageActiveRowMask(singleRowMode: boolean): number {
+  return singleRowMode ? 0 : -1;
+}
+
+/**
+ * Samples carriage nozzles in a row-balanced column stride across all `0..rows-1` nozzle rows
+ * while guaranteeing every firing nozzle and dead fault nozzle is preserved.
+ */
+export function sampleCarriageNozzleIndices(
+  nozzles: readonly Pick<NozzleChannelState, 'index' | 'row' | 'faultType'>[],
+  rows: number,
+  firingNozzleSet: ReadonlySet<number>,
+  maxSamples = 96
+): number[] {
+  const nNozzles = nozzles.length;
+  if (nNozzles === 0) return [];
+  const safeRows = Math.max(1, rows);
+  const nGroups = Math.ceil(nNozzles / safeRows);
+  const targetGroups = Math.max(8, Math.floor(maxSamples / safeRows));
+  const groupStep = Math.max(1, Math.floor(nGroups / targetGroups));
+
+  const picked = new Set<number>();
+  for (let g = 0; g < nGroups; g += groupStep) {
+    for (let r = 0; r < safeRows; r += 1) {
+      const idx = g * safeRows + r;
+      if (idx < nNozzles) picked.add(idx);
+    }
+  }
+  for (let i = 0; i < nNozzles; i += 1) {
+    if (firingNozzleSet.has(i) || nozzles[i].faultType === 'dead') {
+      picked.add(i);
+    }
+  }
+  return Array.from(picked).sort((a, b) => a - b);
+}
 
 export interface SwathSweepState {
   isAllMode: boolean;
@@ -232,13 +327,7 @@ function drawBmpTargetUnderlay(
   if (!cfg?.enabled || !sum) return;
 
   const { raster, transposeXY } = cfg;
-  const maxDpd = Math.min(
-    snapshot.controls.dpd,
-    maxDpdForBpp(
-      snapshot.controls.bppMode,
-      resolvePaletteDpd(snapshot.controls.bppMode, snapshot.preset.waveform.palette_dpd)
-    )
-  );
+  const maxDpd = resolveBmpQuantMaxLevels(snapshot.controls, snapshot.preset);
 
   const halfX = sum.physicalSpanXMm * 0.5;
   const halfY = sum.physicalSpanYMm * 0.5;
@@ -538,18 +627,22 @@ export function renderSwathPlayerCanvas({
     // Direction chevron on printhead carriage
     drawArrowhead(ctx, headPx, barTop + 10, sweep.dirSign, pal.driveStroke, 5);
 
-    // Highlight nozzle channels along carriage rail
+    // Highlight nozzle channels along carriage rail (row-balanced across all rows)
     const rows = Math.max(1, preset.geometry.rows);
-    const activeRowMask =
-      swathPlan.singleRowMode ? sweep.passDesc.rowInterleaveSubPass : -1;
+    const activeRowMask = resolveCarriageActiveRowMask(swathPlan.singleRowMode);
 
     const minNoz = sweep.activeNozzleMin;
     const maxNoz = sweep.activeNozzleMax;
     const hasNozSpan = maxNoz >= minNoz && sweep.dropCount > 0;
-    const nNozzles = scale2.nozzles.length;
-    const stepDraw = Math.max(1, Math.floor(nNozzles / 84));
+    const sampledIndices = sampleCarriageNozzleIndices(
+      scale2.nozzles,
+      rows,
+      firingNozzleSet,
+      96
+    );
 
-    for (let ni = 0; ni < nNozzles; ni += stepDraw) {
+    for (let s = 0; s < sampledIndices.length; s += 1) {
+      const ni = sampledIndices[s];
       const noz = scale2.nozzles[ni];
       const ny = toPxY(noz.yMm);
       if (ny < barTop + 14 || ny > barBot - 6) continue;

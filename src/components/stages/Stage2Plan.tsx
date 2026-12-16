@@ -28,7 +28,6 @@ import {
   mapBmpPixelToDpd,
   maxDpdForBpp,
   resolveEffectiveBmpPolarity,
-  resolvePaletteDpd,
   runThreeStrategyBenchmark,
 } from '../../domains/index.ts';
 import {
@@ -40,6 +39,9 @@ import { getCanvasPalette, type Language } from '../../utils/themeAndI18n.ts';
 import {
   computeSwathSweepState,
   renderSwathPlayerCanvas,
+  resolveBmpQuantMaxLevels,
+  resolveEdgeGuardStrategyTransition,
+  resolveHistogramVisibleMaxDpd,
 } from '../viewports/swathPlayerRenderer';
 
 export interface Stage2PlanProps {
@@ -102,8 +104,9 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
     }
   }, [activePass, swathPlan.passCount]);
 
-  // Animated pass-by-pass printhead sweep loop
+  // Animated pass-by-pass printhead sweep loop (decoupled from activePass/headXNorm state)
   useEffect(() => {
+    if (!playing) return;
     let rafId = 0;
     let lastTs = performance.now();
     let syncCounter = 0;
@@ -112,25 +115,23 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
       const dtS = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
 
-      if (playing) {
-        if (activePassRef.current === 'all') {
-          activePassRef.current = 0;
-          headXRef.current = 0;
-          setActivePass(0);
-        }
-        headXRef.current += dtS * 0.62;
-        if (headXRef.current >= 1.0) {
-          headXRef.current = 0;
-          const nextPass =
-            ((typeof activePassRef.current === 'number' ? activePassRef.current : 0) + 1) %
-            Math.max(1, swathPlan.passCount);
-          activePassRef.current = nextPass;
-          setActivePass(nextPass);
-        }
-        syncCounter += 1;
-        if (syncCounter % 2 === 0) {
-          setHeadXNorm(Number(headXRef.current.toFixed(3)));
-        }
+      if (activePassRef.current === 'all') {
+        activePassRef.current = 0;
+        headXRef.current = 0;
+        setActivePass(0);
+      }
+      headXRef.current += dtS * 0.62;
+      if (headXRef.current >= 1.0) {
+        headXRef.current = 0;
+        const nextPass =
+          ((typeof activePassRef.current === 'number' ? activePassRef.current : 0) + 1) %
+          Math.max(1, swathPlan.passCount);
+        activePassRef.current = nextPass;
+        setActivePass(nextPass);
+      }
+      syncCounter += 1;
+      if (syncCounter % 2 === 0) {
+        setHeadXNorm(Number(headXRef.current.toFixed(3)));
       }
 
       const canvas = swathCanvasRef.current;
@@ -143,45 +144,21 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
           zh,
           activePassIndex: activePassRef.current,
           headXNorm: headXRef.current,
-          isPlaying: playing,
+          isPlaying: true,
           showUnderlay,
           showZones,
           showArrows,
         });
       }
 
-      if (playing) {
-        rafId = requestAnimationFrame(frame);
-      }
+      rafId = requestAnimationFrame(frame);
     };
 
-    if (playing) {
-      rafId = requestAnimationFrame(frame);
-    } else {
-      const canvas = swathCanvasRef.current;
-      if (canvas) {
-        renderSwathPlayerCanvas({
-          canvas,
-          snapshot,
-          pal: getCanvasPalette(resolvedTheme),
-          isLight: !isNight,
-          zh,
-          activePassIndex: activePass,
-          headXNorm,
-          isPlaying: false,
-          showUnderlay,
-          showZones,
-          showArrows,
-        });
-      }
-    }
-
+    rafId = requestAnimationFrame(frame);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
   }, [
-    activePass,
-    headXNorm,
     isNight,
     playing,
     resolvedTheme,
@@ -193,12 +170,44 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
     zh,
   ]);
 
-  // Inline BMP preview canvases (promoted out of hidden modal)
-  const paletteDpd = useMemo(
-    () => resolvePaletteDpd(controls.bppMode, preset.waveform.palette_dpd),
-    [controls.bppMode, preset.waveform.palette_dpd]
+  // Paused static redraw synced to activePass & headXNorm
+  useEffect(() => {
+    if (playing) return;
+    activePassRef.current = activePass;
+    headXRef.current = headXNorm;
+    const canvas = swathCanvasRef.current;
+    if (!canvas) return;
+    renderSwathPlayerCanvas({
+      canvas,
+      snapshot,
+      pal: getCanvasPalette(resolvedTheme),
+      isLight: !isNight,
+      zh,
+      activePassIndex: activePass,
+      headXNorm,
+      isPlaying: false,
+      showUnderlay,
+      showZones,
+      showArrows,
+    });
+  }, [
+    activePass,
+    headXNorm,
+    isNight,
+    playing,
+    resolvedTheme,
+    showArrows,
+    showUnderlay,
+    showZones,
+    snapshot,
+    zh,
+  ]);
+
+  // Inline BMP preview canvases aligned with bmpSwathCompiler quantization
+  const quantMaxLevels = useMemo(
+    () => resolveBmpQuantMaxLevels(controls, preset),
+    [controls, preset]
   );
-  const maxAllowedDpd = Math.min(controls.dpd, maxDpdForBpp(controls.bppMode, paletteDpd));
 
   useEffect(() => {
     if (!activeBmp) return;
@@ -233,7 +242,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
             img.data[off + 2] = lum;
             img.data[off + 3] = 255;
           } else {
-            const d = mapBmpPixelToDpd(raster, rx, ry, resolvedPol, maxAllowedDpd);
+            const d = mapBmpPixelToDpd(raster, rx, ry, resolvedPol, quantMaxLevels);
             const hex = ramp[Math.min(ramp.length - 1, d)];
             img.data[off] = parseInt(hex.slice(1, 3), 16);
             img.data[off + 1] = parseInt(hex.slice(3, 5), 16);
@@ -247,7 +256,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
 
     drawMini(rawBmpCanvasRef.current, 'raw');
     drawMini(dpdBmpCanvasRef.current, 'dpd');
-  }, [activeBmp, isNight, maxAllowedDpd]);
+  }, [activeBmp, isNight, quantMaxLevels]);
 
   // Live 3-Strategy Comparison (always evaluates synthetic/BMP compilation cleanly)
   const strategyRows = useMemo(
@@ -284,6 +293,15 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
       pct: (cnt / denom) * 100,
     }));
   }, [bmpSummary, scale4.dots]);
+
+  const visibleMaxDpd = useMemo(
+    () =>
+      resolveHistogramVisibleMaxDpd(
+        quantMaxLevels,
+        dpdHistogramData.map((item) => item.count)
+      ),
+    [dpdHistogramData, quantMaxLevels]
+  );
 
   const sweepState = useMemo(
     () => computeSwathSweepState(snapshot, activePass, headXNorm),
@@ -333,8 +351,8 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
       width: activeBmp.raster.width,
       height: activeBmp.raster.height,
       bitDepth: 4,
-      maxLevel: Math.max(1, maxAllowedDpd),
-      pixelLevelAt: (x, y) => mapBmpPixelToDpd(activeBmp.raster, x, y, pol, maxAllowedDpd),
+      maxLevel: Math.max(1, quantMaxLevels),
+      pixelLevelAt: (x, y) => mapBmpPixelToDpd(activeBmp.raster, x, y, pol, quantMaxLevels),
     });
     const url = URL.createObjectURL(new Blob([buf], { type: 'image/bmp' }));
     const a = document.createElement('a');
@@ -766,8 +784,20 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
               <div className="grid grid-cols-2 gap-1">
                 <button
                   type="button"
-                  onClick={() => onSelectStrategy('hybrid_edge_lock')}
+                  onClick={() => {
+                    const next = resolveEdgeGuardStrategyTransition(
+                      controls.strategy,
+                      'auto_locked',
+                      isImportedJob
+                    );
+                    if (next) onSelectStrategy(next);
+                  }}
                   className="py-1 px-2 rounded-md text-[10.5px] font-medium border transition"
+                  title={
+                    zh
+                      ? '边缘保护带已锁定（仅在均一高速或非锁边模式下切换为 Hybrid Edge-Lock）'
+                      : 'Edge guard band locked (switches from Uniform Fast-Fill to Hybrid Edge-Lock)'
+                  }
                   style={
                     isGuardLocked
                       ? {
@@ -782,12 +812,26 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
                         }
                   }
                 >
-                  {zh ? '自动锁边 (Hybrid)' : 'Auto (Hybrid)'}
+                  {controls.strategy === 'fine_multipass' && !isImportedJob
+                    ? zh ? '锁边 (Fine 1dpd)' : 'Locked (Fine)'
+                    : zh ? '锁边 (Hybrid)' : 'Edge-Lock (Hybrid)'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSelectStrategy('fast_singlepass')}
+                  onClick={() => {
+                    const next = resolveEdgeGuardStrategyTransition(
+                      controls.strategy,
+                      'uniform',
+                      isImportedJob
+                    );
+                    if (next) onSelectStrategy(next);
+                  }}
                   className="py-1 px-2 rounded-md text-[10.5px] font-medium border transition"
+                  title={
+                    zh
+                      ? '切换为高速单趟均一铺设（关闭边缘保护带降滴）'
+                      : 'Switch to Fast Single-Pass uniform fill (no edge guard collar)'
+                  }
                   style={
                     !isGuardLocked
                       ? {
@@ -802,7 +846,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
                         }
                   }
                 >
-                  {zh ? '均一铺设 (Uniform)' : 'Uniform'}
+                  {zh ? '均一铺设 (Fast)' : 'Uniform (Fast)'}
                 </button>
               </div>
             </div>
@@ -1045,7 +1089,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
                     style={{ backgroundColor: 'var(--surface-subtle)', borderColor: 'var(--line)' }}
                   >
                     <span className="text-[9.5px] font-mono" style={{ color: 'var(--accent)' }}>
-                      {zh ? `量化 0..${maxAllowedDpd} dpd` : `0..${maxAllowedDpd} dpd`}
+                      {zh ? `量化 0..${quantMaxLevels} dpd` : `0..${quantMaxLevels} dpd`}
                     </span>
                     <canvas
                       ref={dpdBmpCanvasRef}
@@ -1058,7 +1102,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
             )}
 
             <div className="space-y-1">
-              {dpdHistogramData.slice(0, Math.max(4, maxAllowedDpd + 1)).map((item) => (
+              {dpdHistogramData.slice(0, visibleMaxDpd + 1).map((item) => (
                 <div key={item.dpd} className="flex items-center gap-2 text-[10.5px] font-mono ojt-tabular">
                   <span className="w-10 shrink-0" style={{ color: 'var(--ink-secondary)' }}>
                     {item.dpd} dpd

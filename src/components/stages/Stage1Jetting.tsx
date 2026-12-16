@@ -57,6 +57,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
   const [slowMo, setSlowMo] = useState(false);
   const [strobeUs, setStrobeUs] = useState<number>(14);
   const strobeRef = useRef<number>(14);
+  const lastSyncedStrobeRef = useRef<number>(14);
   const scrubbingOscRef = useRef<boolean>(false);
 
   const zh = lang === 'zh';
@@ -123,8 +124,13 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
         const baseRateUsPerS = slowMo ? 6 : 22;
         strobeRef.current = (strobeRef.current + dtS * baseRateUsPerS) % 99.5;
         uiSyncCounter += 1;
-        if (uiSyncCounter % 2 === 0 || Math.abs(strobeRef.current - strobeUs) >= 0.1) {
-          setStrobeUs(Number(strobeRef.current.toFixed(1)));
+        if (
+          uiSyncCounter % 2 === 0 &&
+          Math.abs(strobeRef.current - lastSyncedStrobeRef.current) >= 0.1
+        ) {
+          const nextUs = Number(strobeRef.current.toFixed(1));
+          lastSyncedStrobeRef.current = nextUs;
+          setStrobeUs(nextUs);
         }
       }
 
@@ -165,8 +171,10 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
 
   const jumpToUs = (targetUs: number) => {
     const clamped = Math.max(0, Math.min(99, targetUs));
+    const rounded = Number(clamped.toFixed(1));
     strobeRef.current = clamped;
-    setStrobeUs(Number(clamped.toFixed(2)));
+    lastSyncedStrobeRef.current = rounded;
+    setStrobeUs(rounded);
     setPlaying(false);
   };
 
