@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ClimbHillTmr/OpenJetTwin/schemas/printhead_preset.schema.json",
+  "title": "OpenJetTwin Parametric Printhead & Fluid Preset",
+  "description": "Vendor-neutral physical preset defining piezoelectric printhead geometry, acoustic cavity parameters, fluid properties, and parametric trapezoidal waveform.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["preset_id", "name", "geometry", "acoustics", "fluid", "waveform", "limits"],
+  "properties": {
+    "preset_id": { "type": "string", "pattern": "^[a-z0-9_\\-]+$" },
+    "name": { "type": "string" },
+    "reference_source": { "type": "string", "description": "Published academic or open datasheet citation (no NDA data)." },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nozzle_count", "rows", "native_npi", "nozzle_radius_um", "shared_wall_phases", "row_offset_mm"],
+      "properties": {
+        "nozzle_count": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "native_npi": { "type": "number", "exclusiveMinimum": 0 },
+        "nozzle_radius_um": { "type": "number", "exclusiveMinimum": 0 },
+        "nozzle_length_um": { "type": "number", "exclusiveMinimum": 0 },
+        "shared_wall_phases": { "type": "integer", "enum": [1, 2, 3, 4] },
+        "row_offset_mm": { "type": "number", "minimum": 0 },
+        "circulation_mode": { "type": "string", "enum": ["through_flow", "end_fed_manifold", "recirculating_mems"] },
+        "encoder_xdpi": { "type": "number", "exclusiveMinimum": 0 },
+        "clogged_nozzles": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "misdirected_nozzles": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+      }
+    },
+    "acoustics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cavity_length_mm", "effective_sound_speed_m_s", "damping_tau_us", "shared_wall_coupling", "manifold_load_drop_max_ratio"],
+      "properties": {
+        "cavity_length_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "effective_sound_speed_m_s": { "type": "number", "exclusiveMinimum": 0 },
+        "damping_tau_us": { "type": "number", "exclusiveMinimum": 0 },
+        "residual_wave_beta": { "type": "number", "minimum": 0, "maximum": 1 },
+        "shared_wall_coupling": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "manifold_load_drop_max_ratio": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "tail_braking_factor": { "type": "number", "minimum": 0, "maximum": 1 },
+        "subthreshold_agitation_gain": { "type": "number", "minimum": 0, "maximum": 1 },
+        "thermal_self_heating_gain": { "type": "number", "minimum": 0, "maximum": 1 },
+        "baseline_crosstalk_reference": { "type": "number", "minimum": 0, "maximum": 2 }
+      }
+    },
+    "fluid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["density_kg_m3", "viscosity_mpa_s", "surface_tension_mn_m", "meniscus_pressure_mbar", "contact_angle_deg"],
+      "properties": {
+        "density_kg_m3": { "type": "number", "exclusiveMinimum": 0 },
+        "viscosity_mpa_s": { "type": "number", "exclusiveMinimum": 0 },
+        "surface_tension_mn_m": { "type": "number", "exclusiveMinimum": 0 },
+        "meniscus_pressure_mbar": { "type": "number", "maximum": 0 },
+        "contact_angle_deg": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 },
+        "open_time_safe_s": { "type": "number", "minimum": 0 },
+        "open_time_misfire_s": { "type": "number", "exclusiveMinimum": 0 },
+        "supply_pressure_mbar": { "type": "number" },
+        "return_pressure_mbar": { "type": "number" },
+        "non_volatile_solids_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+      }
+    },
+    "waveform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["drive_voltage_v", "threshold_voltage_v", "pulse_width_ns", "subpulse_period_ns", "default_dpd", "bpp_mode"],
+      "properties": {
+        "drive_voltage_v": { "type": "number", "exclusiveMinimum": 0 },
+        "threshold_voltage_v": { "type": "number", "minimum": 0 },
+        "pulse_width_ns": { "type": "number", "exclusiveMinimum": 0 },
+        "subpulse_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+        "nominal_base_drop_pl": { "type": "number", "exclusiveMinimum": 0 },
+        "nominal_base_velocity_m_s": { "type": "number", "exclusiveMinimum": 0 },
+        "default_dpd": { "type": "integer", "minimum": 1, "maximum": 6 },
+        "bpp_mode": { "type": "integer", "enum": [1, 2, 4] },
+        "palette_dpd": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+        "tdm_segments": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "tdm_slot_cycles": { "type": "integer", "minimum": 4, "maximum": 64 },
+        "dac_step_mv": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["voltage_range_v", "max_line_freq_khz_by_bpp"],
+      "properties": {
+        "voltage_range_v": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "pulse_width_range_ns": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "max_line_freq_khz_by_bpp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "1": { "type": "number" },
+            "2": { "type": "number" },
+            "4": { "type": "number" }
+          }
+        }
+      }
+    }
+  }
+}

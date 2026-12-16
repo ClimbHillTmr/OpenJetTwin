@@ -1,0 +1,48 @@
+{
+  "job_id": "example_hybrid_edge_lock_2pass_bow50um",
+  "preset_id": "generic_400npi_sharedwall_2pl",
+  "strategy_tag": "hybrid_edge_lock",
+  "stage": {
+    "scan_speed_mm_s": 120.0,
+    "stage_accel_mm_s2": 2000.0,
+    "base_standoff_mm": 1.0,
+    "wafer_bow_amplitude_um": 50.0,
+    "dry_zone_span_mm": 4.2,
+    "row_mode": "dual_row",
+    "head_yaw_deg": 0.0,
+    "row_timing_trim_um": 0.0,
+    "inter_row_velocity_delta_pct": 0.0,
+    "bidirectional": true,
+    "ballistic_feedforward": true,
+    "moire_free_stepping": true,
+    "phase_isolated_firing": true,
+    "abc_phase_compensation": true
+  },
+  "passes": [
+    {
+      "pass_index": 0,
+      "direction": "+X",
+      "y_subpixel_shift_um": 0.0,
+      "palette_dpd": [0, 1, 2, 3],
+      "events": [
+        [12, 220, 3],
+        [15, 223, 3],
+        [18, 226, 3],
+        [34, 242, 1],
+        [36, 245, 1]
+      ]
+    },
+    {
+      "pass_index": 1,
+      "direction": "-X",
+      "y_subpixel_shift_um": 39.245,
+      "palette_dpd": [0, 1, 2, 3],
+      "events": [
+        [13, 221, 1],
+        [16, 224, 1],
+        [35, 243, 1],
+        [37, 246, 1]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "preset_id": "generic_600npi_mems_3pl",
+  "name": "Generic 600 NPI Thin-Film Piezo MEMS Recirculating 3.2 pL Printhead",
+  "reference_source": "Open academic parameterization of thin-film MEMS piezo heads from Lohse (Annu. Rev. Fluid Mech. 2022) and Derby (Annu. Rev. Mater. Res. 2010).",
+  "geometry": {
+    "nozzle_count": 1200,
+    "rows": 4,
+    "native_npi": 600,
+    "nozzle_radius_um": 10.5,
+    "nozzle_length_um": 38.0,
+    "shared_wall_phases": 1,
+    "row_offset_mm": 2.54,
+    "circulation_mode": "recirculating_mems"
+  },
+  "acoustics": {
+    "cavity_length_mm": 0.35,
+    "effective_sound_speed_m_s": 1200.0,
+    "damping_tau_us": 2.4,
+    "residual_wave_beta": 0.1,
+    "shared_wall_coupling": 0.02,
+    "manifold_load_drop_max_ratio": 0.08
+  },
+  "fluid": {
+    "density_kg_m3": 1080.0,
+    "viscosity_mpa_s": 7.0,
+    "surface_tension_mn_m": 30.0,
+    "meniscus_pressure_mbar": -4.5,
+    "contact_angle_deg": 18.0,
+    "open_time_safe_s": 12.0,
+    "open_time_misfire_s": 60.0
+  },
+  "waveform": {
+    "drive_voltage_v": 22.0,
+    "threshold_voltage_v": 11.0,
+    "pulse_width_ns": 290.0,
+    "subpulse_period_ns": 650.0,
+    "nominal_base_drop_pl": 3.2,
+    "nominal_base_velocity_m_s": 6.5,
+    "default_dpd": 1,
+    "bpp_mode": 2,
+    "palette_dpd": [0, 1, 2, 3]
+  },
+  "limits": {
+    "voltage_range_v": [14.0, 32.0],
+    "pulse_width_range_ns": [180.0, 450.0],
+    "max_line_freq_khz_by_bpp": {
+      "1": 48.0,
+      "2": 24.0,
+      "4": 12.0
+    }
+  }
+}

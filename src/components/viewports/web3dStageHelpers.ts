@@ -1,0 +1,490 @@
+import * as THREE from 'three';
+import type { CoupledTwinSnapshot, SubstrateFieldGeometry } from '../../contracts';
+import { mapBmpPixelToDpd, maxDpdForBpp, resolvePaletteDpd } from '../../domains';
+import {
+  createWeb3DSceneHandles,
+  MAX_LANDED_INSTANCES,
+  MAX_NOZZLE_INSTANCES,
+  MAX_RAIN_INSTANCES,
+  waferBowZ,
+  Z_EXAG,
+  type CanvasPalette,
+  type ColorMode3D,
+  type Web3DSceneHandles,
+} from './web3dSceneFactory';
+
+export {
+  createWeb3DSceneHandles,
+  MAX_LANDED_INSTANCES,
+  MAX_NOZZLE_INSTANCES,
+  MAX_RAIN_INSTANCES,
+  waferBowZ,
+  Z_EXAG,
+  type ColorMode3D,
+  type Web3DSceneHandles,
+};
+
+export interface Web3DMotionState {
+  headX: number;
+  dirSign: 1 | -1;
+}
+
+/**
+ * Steps one 60 FPS Web3D animation frame: advances printhead along trapezoidal V_x(x),
+ * updates yaw pose, gates droplet firing to active zone, and renders scene.
+ */
+export function stepWeb3DDropletRainFrame(params: {
+  handles: Web3DSceneHandles;
+  snap: CoupledTwinSnapshot;
+  geom: SubstrateFieldGeometry;
+  isLight: boolean;
+  mode3d: ColorMode3D;
+  scanning: boolean;
+  dt: number;
+  now: number;
+  motion: Web3DMotionState;
+  dummy: THREE.Object3D;
+  colorTmp: THREE.Color;
+}): void {
+  const {
+    handles,
+    snap,
+    geom,
+    isLight,
+    mode3d,
+    scanning,
+    dt,
+    now,
+    motion,
+    dummy,
+    colorTmp,
+  } = params;
+
+  const traj = snap.stageWindow.trajectory;
+  const xTurn = traj.turnaroundHalfSpanMm;
+
+  if (scanning) {
+    const instSpeed = Math.max(
+      snap.stageWindow.scanSpeedMmS * 0.16,
+      traj.speedAtXMm(motion.headX)
+    );
+    const worldVelocity = (instSpeed / 125) * 4.2;
+    motion.headX += motion.dirSign * worldVelocity * dt;
+    if (motion.headX >= xTurn) {
+      motion.headX = xTurn;
+      motion.dirSign = -1;
+    } else if (motion.headX <= -xTurn) {
+      motion.headX = -xTurn;
+      motion.dirSign = 1;
+    }
+  }
+
+  const headZ = snap.controls.baseStandoffMm * Z_EXAG;
+  const yawRad = ((snap.controls.headYawDeg ?? 0) * Math.PI) / 180;
+  const visYawRad = yawRad * 18;
+  const cosVisYaw = Math.cos(visYawRad);
+  const sinVisYaw = Math.sin(visYawRad);
+
+  handles.headGroup.position.set(motion.headX, 0, headZ);
+  handles.headGroup.rotation.set(0, 0, visYawRad);
+
+  const nozArr = snap.scale2.nozzles;
+  const nTotal = nozArr.length;
+  const phases = Math.max(1, snap.preset.geometry.shared_wall_phases);
+  const rows = Math.max(1, snap.preset.geometry.rows);
+  const visualRowHalfSpan =
+    rows > 1 ? Math.min(0.82, Math.max(0.24, snap.scale2.rowOffsetMm * 0.165)) : 0;
+  const stride = Math.max(1, Math.floor(nTotal / 180));
+
+  const rowColors = isLight ? ['#205b6d', '#a66236'] : ['#7fd4d2', '#e8af7d'];
+  const phaseColors = isLight
+    ? ['#205b6d', '#9c6b3b', '#356b5c', '#5b5688']
+    : ['#7fd4d2', '#e2b686', '#9cd8b8', '#b8b0e8'];
+  const cSmall = isLight ? '#205b6d' : '#8bcac8';
+  const cMid = isLight ? '#2c767c' : '#73bdb9';
+  const cLarge = isLight ? '#3e6965' : '#a8cfc1';
+  const cSat = isLight ? '#9e3f44' : '#e58d86';
+
+  const localSpeedMmS = traj.speedAtXMm(motion.headX);
+  let rainCount = 0;
+
+  if (snap.scale1.isJetting) {
+    for (let k = 0; k < nTotal && rainCount < MAX_RAIN_INSTANCES - 2; k += stride) {
+      const noz = nozArr[k];
+      if (!noz.active || noz.isMisfire || noz.effectiveVolumePl <= 0.05) continue;
+
+      const localY = (k / Math.max(1, nTotal - 1) - 0.5) * 8.0;
+      const rowSign = rows > 1 ? (noz.row === 0 ? -1 : 1) : 0;
+      const localX = rowSign * visualRowHalfSpan;
+
+      const launchX = motion.headX + localX * cosVisYaw - localY * sinVisYaw;
+      const launchY = localX * sinVisYaw + localY * cosVisYaw;
+
+      let activeRainDpd = noz.dpd;
+      if (snap.bmpSummary && snap.controls.bmpConfig?.enabled) {
+        const sum = snap.bmpSummary;
+        const cfg = snap.controls.bmpConfig;
+        const u = launchX / Math.max(0.1, sum.physicalSpanXMm) + 0.5;
+        const v = launchY / Math.max(0.1, sum.physicalSpanYMm) + 0.5;
+        if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+        const ec = Math.min(sum.effectiveCols - 1, Math.floor(u * sum.effectiveCols));
+        const er = Math.min(sum.effectiveRows - 1, Math.floor(v * sum.effectiveRows));
+        const invRow = Math.max(0, sum.effectiveRows - 1 - er);
+        const rx = cfg.transposeXY ? invRow : ec;
+        const ry = cfg.transposeXY ? ec : invRow;
+        const maxD = Math.min(
+          snap.controls.dpd,
+          maxDpdForBpp(
+            snap.controls.bppMode,
+            resolvePaletteDpd(snap.controls.bppMode, snap.preset.waveform.palette_dpd)
+          )
+        );
+        activeRainDpd = mapBmpPixelToDpd(cfg.raster, rx, ry, sum.resolvedPolarity, maxD);
+        if (activeRainDpd <= 0) continue;
+      } else if (geom.isInsideKeepoutNominal(launchX, launchY)) {
+        continue;
+      }
+
+      const surfaceZ = waferBowZ(launchX, launchY, snap.controls.waferBowUm);
+      const gapWorld = Math.max(0.4, headZ - surfaceZ);
+      const dpdScale = Math.cbrt(Math.max(1, activeRainDpd) / Math.max(1, noz.dpd));
+      const baseRadiusWorld =
+        Math.cbrt(Math.max(0.4, noz.effectiveVolumePl)) * 0.037 * dpdScale;
+      const driftFullMm =
+        motion.dirSign *
+        (localSpeedMmS * snap.scale4.nominalFlightTimeUs * 1e-6 * 2.2 +
+          snap.scale4.couetteDriftUm * 1e-3);
+      const abcWaveLag = (noz.phase / phases) * 0.22;
+
+      for (let s = 0; s < 4 && rainCount < MAX_RAIN_INSTANCES - 1; s += 1) {
+        const rawCycle =
+          now * 0.0038 * (noz.effectiveVelocityMS / 5.2) + s * 0.25 - abcWaveLag;
+        const prog = ((rawCycle % 1.0) + 1.0) % 1.0;
+
+        dummy.position.set(
+          launchX + prog * driftFullMm,
+          launchY + prog * (noz.wallDeflectionDeg * 0.045),
+          headZ - prog * gapWorld
+        );
+        dummy.scale.setScalar(baseRadiusWorld);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        handles.rainMesh.setMatrixAt(rainCount, dummy.matrix);
+
+        if (mode3d === 'dual_row') {
+          colorTmp.set(rowColors[noz.row % rowColors.length]);
+        } else if (mode3d === 'abc_phase') {
+          colorTmp.set(phaseColors[noz.phase % phaseColors.length]);
+        } else {
+          colorTmp.set(noz.dpd >= 3 ? cLarge : noz.dpd === 2 ? cMid : cSmall);
+        }
+        handles.rainMesh.setColorAt(rainCount, colorTmp);
+        rainCount += 1;
+
+        if (snap.scale1.hasSatellite && s % 2 === 0 && rainCount < MAX_RAIN_INSTANCES) {
+          const satProg = Math.max(0.02, prog * 0.58);
+          dummy.position.set(
+            launchX + satProg * driftFullMm * 1.45,
+            launchY + 0.015,
+            headZ - satProg * gapWorld
+          );
+          dummy.scale.setScalar(baseRadiusWorld * 0.48);
+          dummy.updateMatrix();
+          handles.rainMesh.setMatrixAt(rainCount, dummy.matrix);
+          colorTmp.set(cSat);
+          handles.rainMesh.setColorAt(rainCount, colorTmp);
+          rainCount += 1;
+        }
+      }
+    }
+  }
+
+  handles.rainMesh.count = rainCount;
+  handles.rainMesh.instanceMatrix.needsUpdate = true;
+  if (handles.rainMesh.instanceColor) {
+    handles.rainMesh.instanceColor.needsUpdate = true;
+  }
+
+  handles.controls.update();
+  handles.renderer.render(handles.scene, handles.camera);
+}
+
+/**
+ * Updates 3D Stage Trapezoidal Acceleration / Constant-Velocity / Deceleration Trajectory Ribbon
+ * along the front gantry rail (y = -4.38 mm), showing turnaround ±X_turn, ramp segments, and CV gates ±X_cv.
+ */
+export function updateWeb3DStageTrajectory(
+  handles: Web3DSceneHandles,
+  snapshot: CoupledTwinSnapshot,
+  pal: CanvasPalette,
+  showTrajectory: boolean
+): void {
+  handles.stageTrajectoryGroup.visible = showTrajectory;
+  if (!showTrajectory) return;
+
+  const { stageWindow } = snapshot;
+  const { trajectory, isConstantVelocityCleared } = stageWindow;
+  const yRail = -4.38;
+  const zFloor = -0.12;
+  const zVelPeak = 1.18;
+
+  const cvPts: THREE.Vector3[] = [];
+  const rampPts: THREE.Vector3[] = [];
+  const samples = trajectory.samples;
+
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    const z = zFloor + s.speedRatio * zVelPeak;
+    if (s.phase === 'constant_velocity') {
+      cvPts.push(new THREE.Vector3(s.xMm, yRail, z));
+    }
+    if (i < samples.length - 1) {
+      const sNext = samples[i + 1];
+      if (s.phase !== 'constant_velocity' || sNext.phase !== 'constant_velocity') {
+        const zNext = zFloor + sNext.speedRatio * zVelPeak;
+        rampPts.push(
+          new THREE.Vector3(s.xMm, yRail, z),
+          new THREE.Vector3(sNext.xMm, yRail, zNext)
+        );
+      }
+    }
+  }
+
+  if (cvPts.length < 2) {
+    const zMid =
+      zFloor +
+      (trajectory.peakReachedSpeedMmS / Math.max(10, stageWindow.scanSpeedMmS)) * zVelPeak;
+    cvPts.push(new THREE.Vector3(-0.02, yRail, zMid), new THREE.Vector3(0.02, yRail, zMid));
+  }
+
+  handles.stageCvLine.geometry.setFromPoints(cvPts);
+  handles.stageCvMat.color.set(pal.sageStroke);
+
+  handles.stageRampLines.geometry.setFromPoints(rampPts);
+  handles.stageRampMat.color.set(
+    isConstantVelocityCleared ? pal.sandStroke : pal.alertStroke
+  );
+
+  const xTurn = trajectory.turnaroundHalfSpanMm;
+  const xCv = trajectory.constantVelocityHalfSpanMm;
+  const gatePts: THREE.Vector3[] = [
+    new THREE.Vector3(-xTurn, yRail, zFloor),
+    new THREE.Vector3(xTurn, yRail, zFloor),
+    new THREE.Vector3(-xTurn, yRail, zFloor - 0.15),
+    new THREE.Vector3(-xTurn, yRail, zFloor + 0.35),
+    new THREE.Vector3(xTurn, yRail, zFloor - 0.15),
+    new THREE.Vector3(xTurn, yRail, zFloor + 0.35),
+  ];
+
+  if (xCv > 0.05) {
+    gatePts.push(
+      new THREE.Vector3(-xCv, yRail, zFloor),
+      new THREE.Vector3(-xCv, yRail, zFloor + zVelPeak),
+      new THREE.Vector3(-xCv, yRail, zFloor),
+      new THREE.Vector3(-xCv, -3.95, zFloor),
+      new THREE.Vector3(xCv, yRail, zFloor),
+      new THREE.Vector3(xCv, yRail, zFloor + zVelPeak),
+      new THREE.Vector3(xCv, yRail, zFloor),
+      new THREE.Vector3(xCv, -3.95, zFloor)
+    );
+  }
+
+  handles.stageGatePosts.geometry.setFromPoints(gatePts);
+  handles.stageGateMat.color.set(
+    isConstantVelocityCleared ? pal.driveStroke : pal.alertStroke
+  );
+}
+
+/**
+ * Synchronizes wafer topography, single printing zone border, corner + fiducials,
+ * dual-row nozzle instances, manifold droop curve, and landed spherical-cap footprints.
+ */
+export function syncWeb3DStaticSnapshot(
+  handles: Web3DSceneHandles,
+  snapshot: CoupledTwinSnapshot,
+  geom: SubstrateFieldGeometry,
+  pal: CanvasPalette,
+  isLight: boolean,
+  colorMode: ColorMode3D,
+  showTrajectory: boolean
+): void {
+  handles.scene.background = new THREE.Color(pal.web3dBg);
+  handles.scene.fog = new THREE.FogExp2(pal.web3dBg, 0.016);
+  handles.headBodyMat.color.set(pal.web3dHeadBody);
+  handles.headEdgeMat.color.set(pal.web3dHeadEdge);
+  handles.row0RailMat.color.set(pal.driveStroke);
+  handles.row1RailMat.color.set(pal.sandStroke);
+  handles.pressureLineMat.color.set(pal.sandStroke);
+  handles.keepoutMat.color.set(pal.alertStroke);
+  handles.fiducialMat.color.set(pal.sandStroke);
+
+  updateWeb3DStageTrajectory(handles, snapshot, pal, showTrajectory);
+
+  const { preset, controls, scale2, scale4 } = snapshot;
+  const rows = Math.max(1, preset.geometry.rows);
+  const singleRowMode = rows > 1 && controls.rowMode === 'single_row_collinear';
+  const visualRowHalfSpan =
+    rows > 1 ? Math.min(0.82, Math.max(0.24, scale2.rowOffsetMm * 0.165)) : 0;
+
+  const headScaleX = rows > 1 ? Math.max(0.95, (visualRowHalfSpan * 2 + 0.72) / 1.85) : 0.72;
+  handles.headBody.scale.set(headScaleX, 1, 1);
+  handles.headEdges.scale.set(headScaleX, 1, 1);
+
+  if (rows > 1) {
+    handles.row0Rail.geometry.setFromPoints([
+      new THREE.Vector3(-visualRowHalfSpan, -4.2, 0.03),
+      new THREE.Vector3(-visualRowHalfSpan, 4.2, 0.03),
+    ]);
+    handles.row1Rail.geometry.setFromPoints([
+      new THREE.Vector3(visualRowHalfSpan, -4.2, 0.03),
+      new THREE.Vector3(visualRowHalfSpan, 4.2, 0.03),
+    ]);
+    handles.row1RailMat.opacity = singleRowMode ? 0.16 : 0.85;
+  } else {
+    handles.row0Rail.geometry.setFromPoints([
+      new THREE.Vector3(0, -4.2, 0.03),
+      new THREE.Vector3(0, 4.2, 0.03),
+    ]);
+    handles.row1Rail.geometry.setFromPoints([]);
+  }
+
+  const posAttr = handles.waferGeom.attributes.position as THREE.BufferAttribute;
+  const colAttr = handles.waferGeom.attributes.color as THREE.BufferAttribute;
+  const cTmp = new THREE.Color();
+
+  for (let i = 0; i < posAttr.count; i += 1) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const inKeep = geom.isInsideKeepoutNominal(x, y);
+    const stepRecess = !inKeep ? -0.09 : 0;
+    const z = waferBowZ(x, y, controls.waferBowUm) + stepRecess;
+    posAttr.setZ(i, z);
+
+    cTmp.set(inKeep ? pal.web3dWaferKeepout : pal.web3dWaferTrench);
+    colAttr.setXYZ(i, cTmp.r, cTmp.g, cTmp.b);
+  }
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  handles.waferGeom.computeVertexNormals();
+
+  const bx = geom.dieHalfX;
+  const by = geom.dieHalfY;
+  handles.keepoutBorder.geometry.setFromPoints([
+    new THREE.Vector3(-bx, -by, waferBowZ(-bx, -by, controls.waferBowUm) + 0.04),
+    new THREE.Vector3(bx, -by, waferBowZ(bx, -by, controls.waferBowUm) + 0.04),
+    new THREE.Vector3(bx, by, waferBowZ(bx, by, controls.waferBowUm) + 0.04),
+    new THREE.Vector3(-bx, by, waferBowZ(-bx, by, controls.waferBowUm) + 0.04),
+  ]);
+
+  const fidPts: THREE.Vector3[] = [];
+  const arm = 0.24;
+  for (const fid of geom.fiducialsMm) {
+    const cz = waferBowZ(fid.xMm, fid.yMm, controls.waferBowUm) + 0.045;
+    fidPts.push(
+      new THREE.Vector3(fid.xMm - arm, fid.yMm, cz),
+      new THREE.Vector3(fid.xMm + arm, fid.yMm, cz),
+      new THREE.Vector3(fid.xMm, fid.yMm - arm, cz),
+      new THREE.Vector3(fid.xMm, fid.yMm + arm, cz)
+    );
+  }
+  handles.fiducialLines.geometry.setFromPoints(fidPts);
+
+  const dummy = new THREE.Object3D();
+  const nozzles = scale2.nozzles;
+  const nVis = Math.min(nozzles.length, MAX_NOZZLE_INSTANCES);
+
+  const rowColors = isLight ? ['#205b6d', '#a66236'] : ['#7fd4d2', '#e8af7d'];
+  const phaseColors = isLight
+    ? ['#205b6d', '#9c6b3b', '#356b5c', '#5b5688']
+    : ['#7fd4d2', '#e2b686', '#9cd8b8', '#b8b0e8'];
+  const cActive = isLight ? '#205b6d' : '#8bcac8';
+  const cDroop = isLight ? '#a2794d' : '#d6b59a';
+  const cAlert = isLight ? '#9e3f44' : '#e58d86';
+  const cIdle = isLight ? '#8aa1a8' : '#3a5761';
+
+  for (let k = 0; k < nVis; k += 1) {
+    const noz = nozzles[k];
+    const yPos = (k / Math.max(1, nVis - 1) - 0.5) * 8.0;
+    const rowSign = rows > 1 ? (noz.row === 0 ? -1 : 1) : 0;
+    const xOff = rowSign * visualRowHalfSpan;
+
+    dummy.position.set(xOff, yPos, 0.01);
+    dummy.scale.setScalar(noz.active ? 1.14 : 0.72);
+    dummy.updateMatrix();
+    handles.nozzleMesh.setMatrixAt(k, dummy.matrix);
+
+    const droopPct = (1 - noz.loadEfficiency) * 100;
+    if (noz.faultType === 'dead' || noz.isMisfire) {
+      cTmp.set(cAlert);
+    } else if (!noz.active) {
+      cTmp.set(cIdle);
+    } else if (colorMode === 'dual_row') {
+      cTmp.set(rowColors[noz.row % rowColors.length]);
+    } else if (colorMode === 'abc_phase') {
+      cTmp.set(phaseColors[noz.phase % phaseColors.length]);
+    } else if (droopPct > 9 || noz.latencyVelocityFactor < 0.88) {
+      cTmp.set(cDroop);
+    } else {
+      cTmp.set(cActive);
+    }
+    handles.nozzleMesh.setColorAt(k, cTmp);
+  }
+  handles.nozzleMesh.count = nVis;
+  handles.nozzleMesh.instanceMatrix.needsUpdate = true;
+  if (handles.nozzleMesh.instanceColor) {
+    handles.nozzleMesh.instanceColor.needsUpdate = true;
+  }
+
+  const curvePts: THREE.Vector3[] = [];
+  const samples = 80;
+  for (let i = 0; i < samples; i += 1) {
+    const idx = Math.min(
+      nozzles.length - 1,
+      Math.floor((i / (samples - 1)) * nozzles.length)
+    );
+    const droop = 1 - (nozzles[idx]?.loadEfficiency ?? 1);
+    const y = -4.0 + (i / (samples - 1)) * 8.0;
+    const z = 1.55 - droop * 2.4;
+    curvePts.push(new THREE.Vector3(0, y, z));
+  }
+  handles.pressureLine.geometry.setFromPoints(curvePts);
+
+  const dots = scale4.dots;
+  const step = Math.max(1, Math.ceil(dots.length / MAX_LANDED_INSTANCES));
+  let landedCount = 0;
+  const cSage = isLight ? '#3e6965' : '#a8cfc1';
+
+  for (let i = 0; i < dots.length && landedCount < MAX_LANDED_INSTANCES; i += step) {
+    const d = dots[i];
+    const baseZ =
+      waferBowZ(d.xMm, d.yMm, controls.waferBowUm) + (d.inKeepout ? 0.008 : -0.082);
+    const rMm = Math.max(0.025, (d.footprintRadiusUm / 1000) * 2.15);
+
+    dummy.position.set(d.xMm, d.yMm, baseZ);
+    dummy.scale.set(rMm, rMm, rMm * 0.45);
+    dummy.updateMatrix();
+    handles.landedMesh.setMatrixAt(landedCount, dummy.matrix);
+
+    if (d.inKeepout) {
+      cTmp.set(cAlert);
+    } else if (d.isSatellite) {
+      cTmp.set(cDroop);
+    } else if (colorMode === 'dual_row') {
+      cTmp.set(rowColors[d.row % rowColors.length]);
+    } else if (colorMode === 'abc_phase') {
+      cTmp.set(phaseColors[d.phase % phaseColors.length]);
+    } else if (d.dpd >= 3) {
+      cTmp.set(cSage);
+    } else {
+      cTmp.set(cActive);
+    }
+    handles.landedMesh.setColorAt(landedCount, cTmp);
+    landedCount += 1;
+  }
+
+  handles.landedMesh.count = landedCount;
+  handles.landedMesh.instanceMatrix.needsUpdate = true;
+  if (handles.landedMesh.instanceColor) {
+    handles.landedMesh.instanceColor.needsUpdate = true;
+  }
+}

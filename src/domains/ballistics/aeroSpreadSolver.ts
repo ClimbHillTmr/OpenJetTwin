@@ -1,0 +1,617 @@
+import type {
+  LandedDropletPoint,
+  PrintheadPreset,
+  Scale1AcousticsResult,
+  Scale2ManifoldResult,
+  Scale4BallisticsResult,
+  StageMotionWindowResult,
+  SubstrateFieldGeometry,
+  SwathPlanSpec,
+  TriggerSyncResult,
+  TwinControlState,
+} from '../../contracts/index.ts';
+import { clamp } from '../sharedPrimitives.ts';
+import {
+  computeSphericalCapFootprintUm,
+  integrateDropletBallistics,
+} from './dropletFlightPhysics.ts';
+import { mergeOverdriveSplashClusters } from './splashClusterMerger.ts';
+
+export { computeSphericalCapFootprintUm, integrateDropletBallistics };
+
+function computeZoneUniformityCvPct(
+  siteDoseMap: Map<number, number>,
+  wY: number,
+  wX: number,
+  smoothNeighbors: boolean,
+  jitterPerPassCv: number,
+  pitchBeatProxyPct: number,
+  yawYsplitUm: number
+): number {
+  if (siteDoseMap.size < 2) {
+    return clamp(jitterPerPassCv + pitchBeatProxyPct + yawYsplitUm * 0.35, 0, 60);
+  }
+  const vals: number[] = [];
+  if (smoothNeighbors && (wY > 0 || wX > 0)) {
+    for (const [key, v] of siteDoseMap.entries()) {
+      const r = Math.floor(key / 10000);
+      const c = key - r * 10000;
+      let num = v;
+      let den = 1.0;
+      if (wY > 0) {
+        const up = siteDoseMap.get((r + 1) * 10000 + c);
+        if (up !== undefined) {
+          num += wY * up;
+          den += wY;
+        }
+        const dn = siteDoseMap.get((r - 1) * 10000 + c);
+        if (dn !== undefined) {
+          num += wY * dn;
+          den += wY;
+        }
+      }
+      if (wX > 0) {
+        const rt = siteDoseMap.get(r * 10000 + (c + 1));
+        if (rt !== undefined) {
+          num += wX * rt;
+          den += wX;
+        }
+        const lt = siteDoseMap.get(r * 10000 + (c - 1));
+        if (lt !== undefined) {
+          num += wX * lt;
+          den += wX;
+        }
+      }
+      vals.push(num / den);
+    }
+  } else {
+    for (const v of siteDoseMap.values()) vals.push(v);
+  }
+
+  let mean = 0;
+  for (let i = 0; i < vals.length; i += 1) mean += vals[i];
+  mean /= vals.length;
+  if (mean <= 1e-9) {
+    return clamp(jitterPerPassCv + pitchBeatProxyPct + yawYsplitUm * 0.35, 0, 60);
+  }
+  let variance = 0;
+  for (let i = 0; i < vals.length; i += 1) {
+    const diff = vals[i] - mean;
+    variance += diff * diff;
+  }
+  const sampleCv = (Math.sqrt(variance / vals.length) / mean) * 100;
+  return clamp(
+    Math.hypot(sampleCv, jitterPerPassCv) + pitchBeatProxyPct + yawYsplitUm * 0.35,
+    0,
+    60.0
+  );
+}
+
+/**
+ * Domain 06 (`domains/ballistics`): Pure 3D Gap Aerodynamic Flight & Dot-Matrix Synthesizer.
+ * Consumes pre-solved orthogonal domain states via contracts ONLY (zero sibling-domain imports).
+ */
+export function solveBallisticsWithDomains(
+  preset: PrintheadPreset,
+  controls: TwinControlState,
+  scale1: Scale1AcousticsResult,
+  scale2: Scale2ManifoldResult,
+  substrate: SubstrateFieldGeometry,
+  swathPlan: SwathPlanSpec,
+  stageWindow: StageMotionWindowResult,
+  triggerSync: TriggerSyncResult
+): Scale4BallisticsResult {
+  const rho = preset.fluid.density_kg_m3;
+  const pitchUm = scale2.imperialPitchUm;
+  const pitchMm = pitchUm / 1000;
+  const rows = Math.max(1, preset.geometry.rows);
+  const { singleRowMode, passCount, colSpacingMm, nCols, nRows, centerNozzleIdx } =
+    swathPlan;
+  const abcComp = controls.abcPhaseCompensation ?? true;
+  const rowTimingTrimUm = controls.rowTimingTrimUm ?? 0;
+  const interRowVelPct = controls.interRowVelocityDeltaPct ?? 0;
+  const activeConcurrencyRatio = clamp(controls.activeConcurrencyPct / 100, 0, 1);
+  const interRowArrivalLagMs = !singleRowMode && rows > 1 ? scale2.interRowArrivalLagMs : 0;
+
+  const {
+    fieldHalfX,
+    fieldHalfY,
+    dieHalfX,
+    localStandoffGapMm,
+    isInsideKeepoutNominal,
+    isInsideDeepTrench,
+    distanceToKeepoutBorderUm,
+    computeKeepoutOverhangUm,
+  } = substrate;
+
+  const nomDropVolPl = Math.max(0.2, scale1.mainDropVolumePl);
+  const nomDropVelMS = Math.max(0.5, scale1.initialVelocityMS);
+
+  const nomBallistics = integrateDropletBallistics(
+    nomDropVolPl,
+    nomDropVelMS,
+    controls.baseStandoffMm,
+    controls.scanSpeedMmS,
+    rho
+  );
+  const bowBallistics = integrateDropletBallistics(
+    nomDropVolPl,
+    nomDropVelMS,
+    controls.baseStandoffMm + controls.waferBowUm / 1000,
+    controls.scanSpeedMmS,
+    rho
+  );
+  const satBallistics = scale1.hasSatellite
+    ? integrateDropletBallistics(
+        scale1.satelliteVolumePl,
+        scale1.satelliteVelocityMS,
+        controls.baseStandoffMm,
+        controls.scanSpeedMmS,
+        rho
+      )
+    : null;
+
+  let interRowVelocityCombUm = 0;
+  if (!singleRowMode && rows > 1 && Math.abs(interRowVelPct) > 0.01) {
+    const row1VelMS = Math.max(
+      0.5,
+      scale1.initialVelocityMS * clamp(1 + interRowVelPct / 100, 0.72, 1.28)
+    );
+    const row1Ballistics = integrateDropletBallistics(
+      nomDropVolPl,
+      row1VelMS,
+      controls.baseStandoffMm,
+      controls.scanSpeedMmS,
+      rho
+    );
+    interRowVelocityCombUm =
+      Math.abs(row1Ballistics.flightTimeUs - nomBallistics.flightTimeUs) *
+        controls.scanSpeedMmS *
+        1e-3 +
+      Math.abs(row1Ballistics.couetteDriftUm - nomBallistics.couetteDriftUm);
+  }
+
+  const representativeArrayVolPl =
+    scale1.mainDropVolumePl * scale2.thermalVolumeGainFactor;
+  const nomWetting = substrate.evaluateDropletWetting(representativeArrayVolPl, {
+    activeConcurrencyRatio,
+    interRowLagMs: 0,
+  });
+  const row1Wetting =
+    !singleRowMode && rows > 1
+      ? substrate.evaluateDropletWetting(representativeArrayVolPl, {
+          activeConcurrencyRatio,
+          interRowLagMs: interRowArrivalLagMs,
+        })
+      : nomWetting;
+
+  const nominalFootprintUm = nomWetting.wetFootprintRadiusUm;
+  const interRowPinningAsymmetryPct = row1Wetting.interRowPinningProgress * 100;
+
+  const { yawYsplitUm, oddEvenPitchPairUm, swathXTiltPeakUm } = stageWindow;
+  const interRowCoalescenceRisk =
+    !singleRowMode && rows > 1 && 2 * nominalFootprintUm > oddEvenPitchPairUm[0];
+
+  const rowRegistrationShiftUm =
+    !singleRowMode && rows > 1
+      ? Math.abs(triggerSync.baseEncoderRowHalfShiftUm + rowTimingTrimUm * 0.5) +
+        interRowVelocityCombUm * 0.5
+      : 0;
+
+  const rawDots: LandedDropletPoint[] = [];
+  let dotId = 0;
+  let sqErrSumUm2 = 0;
+  let errCount = 0;
+  let maxKeepoutOverhangUm = 0;
+  let keepoutViolationCount = 0;
+  let satelliteArtifactCount = 0;
+
+  const yBins = new Float64Array(40);
+  const trenchSiteDoseMap = new Map<number, number>();
+  const mesaSiteDoseMap = new Map<number, number>();
+  let sumFootTrenchUm = 0;
+  let countFootTrench = 0;
+  let sumFootMesaUm = 0;
+  let countFootMesa = 0;
+
+  if (!swathPlan.bmpSummary) {
+    const trenchHalfX = substrate.dieHalfX - substrate.collarWidthMm;
+    const trenchHalfY = substrate.dieHalfY - substrate.collarWidthMm;
+    for (let r = 0; r < nRows; r += 1) {
+      const y0 = -fieldHalfY + r * pitchMm;
+      if (Math.abs(y0) > fieldHalfY) continue;
+      for (let c = 0; c < nCols; c += 1) {
+        const x0 = -fieldHalfX + c * colSpacingMm;
+        if (Math.abs(x0) > fieldHalfX - 0.05) continue;
+        if (isInsideKeepoutNominal(x0, y0)) continue;
+        if (distanceToKeepoutBorderUm(x0, y0) < 45) continue;
+        const dxStep = Math.abs(Math.abs(x0) - trenchHalfX);
+        const dyStep = Math.abs(Math.abs(y0) - trenchHalfY);
+        if (Math.min(dxStep, dyStep) < pitchMm) continue;
+        const siteKey = r * 10000 + c;
+        if (isInsideDeepTrench(x0, y0)) trenchSiteDoseMap.set(siteKey, 0);
+        else mesaSiteDoseMap.set(siteKey, 0);
+      }
+    }
+  }
+  const maxLadderIdx = Math.max(0, scale1.dpdLadder.length - 1);
+
+  const computeAlongScanDriftMm = (
+    dirSign: 1 | -1,
+    flightTimeUs: number,
+    couetteDriftUm: number
+  ): number =>
+    dirSign *
+      ((controls.scanSpeedMmS *
+        (triggerSync.electronicTriggerDelayUs +
+          triggerSync.meanPhaseDelayUs +
+          flightTimeUs)) /
+        1e6 +
+        couetteDriftUm / 1000) -
+    (controls.ballisticFeedforward
+      ? dirSign * triggerSync.feedforwardFlightOffsetMm
+      : 0);
+
+  for (const passDesc of swathPlan.passes) {
+    const {
+      passIndex: p,
+      logicalPass,
+      rowInterleaveSubPass,
+      direction,
+      dirSign,
+      subpixelShiftUm,
+      xShiftPassMm,
+    } = passDesc;
+
+    for (let r = 0; r < nRows; r += 1) {
+      if (singleRowMode && r % 2 !== rowInterleaveSubPass) continue;
+
+      const rawNozzleIdx = clamp(
+        centerNozzleIdx - Math.floor(nRows / 2) + r,
+        0,
+        preset.geometry.nozzle_count - 1
+      );
+      const nozzleIdx = singleRowMode
+        ? clamp(rawNozzleIdx - (rawNozzleIdx % rows), 0, preset.geometry.nozzle_count - 1)
+        : rawNozzleIdx;
+      const noz = scale2.nozzles[nozzleIdx];
+      if (!noz || noz.faultType === 'dead' || !scale1.isJetting) continue;
+
+      let nominalYMm = swathPlan.resolveNominalYMm
+        ? swathPlan.resolveNominalYMm(r, subpixelShiftUm)
+        : -fieldHalfY + r * pitchMm + subpixelShiftUm / 1000;
+      if (!controls.moireFreeStepping) {
+        nominalYMm = Math.round(nominalYMm / 0.025) * 0.025;
+      }
+      if (!swathPlan.bmpSummary && Math.abs(nominalYMm) > fieldHalfY) continue;
+      if (swathPlan.bmpSummary && Math.abs(nominalYMm) > fieldHalfY * 1.45) continue;
+
+      const { yawXShiftUm, yawYShiftUm } = stageWindow.projectNozzleYawOffset(
+        noz.row,
+        nominalYMm
+      );
+      const totalAbcRowShiftUm =
+        triggerSync.computeAlongScanTriggerShiftUm(noz.phase, noz.row, dirSign) +
+        yawXShiftUm;
+      const rowLagMs = !singleRowMode && rows > 1 && noz.row > 0 ? interRowArrivalLagMs : 0;
+
+      for (let c = 0; c < nCols; c += 1) {
+        const nominalXMm = swathPlan.resolveNominalXMm
+          ? swathPlan.resolveNominalXMm(c, xShiftPassMm)
+          : -fieldHalfX + c * colSpacingMm + xShiftPassMm;
+        if (!swathPlan.bmpSummary) {
+          if (Math.abs(nominalXMm) > fieldHalfX - 0.05) continue;
+          if (isInsideKeepoutNominal(nominalXMm, nominalYMm)) continue;
+        } else if (Math.abs(nominalXMm) > fieldHalfX * 1.45) {
+          continue;
+        }
+
+        const inTrench = isInsideDeepTrench(nominalXMm, nominalYMm);
+        const fireDpd = swathPlan.decideFireDpd(
+          logicalPass,
+          r,
+          c,
+          inTrench,
+          distanceToKeepoutBorderUm(nominalXMm, nominalYMm)
+        );
+        if (fireDpd <= 0) continue;
+
+        const isFirstDropAfterStandby =
+          Math.abs(nominalXMm - -dirSign * dieHalfX) < 0.34;
+        if (isFirstDropAfterStandby && noz.isMisfire) continue;
+
+        const ladderEntry = scale1.dpdLadder[Math.min(maxLadderIdx, fireDpd - 1)];
+        const effVolPl = ladderEntry.volumePl * noz.channelVolumeFactor;
+        const effVelMS =
+          ladderEntry.velocityMS *
+          noz.steadyVelocityFactor *
+          (isFirstDropAfterStandby ? noz.latencyVelocityFactor : 1.0);
+
+        if (effVolPl <= 0.05 || effVelMS <= 0.2) continue;
+
+        const localGapMm = localStandoffGapMm(nominalXMm, nominalYMm);
+        const satFrac = ladderEntry.hasSatellite ? 0.14 : 0;
+        const mainVolPl = effVolPl * (1 - satFrac);
+
+        const flight = integrateDropletBallistics(
+          mainVolPl,
+          effVelMS,
+          localGapMm,
+          controls.scanSpeedMmS,
+          rho,
+          noz.wallDeflectionDeg
+        );
+        const driftMm = computeAlongScanDriftMm(
+          dirSign,
+          flight.flightTimeUs,
+          flight.couetteDriftUm
+        );
+        const actualXMm = nominalXMm + driftMm + totalAbcRowShiftUm / 1000;
+        const actualYMm =
+          nominalYMm + (flight.lateralYShiftUm + yawYShiftUm) / 1000;
+
+        const dotWetting = substrate.evaluateDropletWetting(mainVolPl, {
+          activeConcurrencyRatio,
+          interRowLagMs: rowLagMs,
+        });
+        const footUm = dotWetting.wetFootprintRadiusUm;
+
+        const errUm =
+          Math.hypot(actualXMm - nominalXMm, actualYMm - nominalYMm) * 1000;
+        sqErrSumUm2 += errUm * errUm;
+        errCount += 1;
+
+        const overhangUm = computeKeepoutOverhangUm(actualXMm, actualYMm, footUm);
+        const inKeep = overhangUm > 0.5;
+        if (inKeep) {
+          keepoutViolationCount += 1;
+          if (overhangUm > maxKeepoutOverhangUm) maxKeepoutOverhangUm = overhangUm;
+        }
+
+        rawDots.push({
+          id: dotId++,
+          nozzleIndex: nozzleIdx,
+          phase: noz.phase,
+          row: noz.row,
+          abcShiftUm: totalAbcRowShiftUm + driftMm * 1000,
+          yawYShiftUm,
+          xMm: actualXMm,
+          yMm: actualYMm,
+          nominalXMm,
+          nominalYMm,
+          footprintRadiusUm: footUm,
+          dryRadiusUm: dotWetting.dryFootprintRadiusUm,
+          dryThicknessNm: dotWetting.dryFilmThicknessNm,
+          volumePl: mainVolPl,
+          dryVolumePl: dotWetting.dryVolumePl,
+          dpd: fireDpd,
+          passIndex: p,
+          direction,
+          zone: inKeep ? 'keepout_spill' : inTrench ? 'deep_trench' : 'shallow_mesa',
+          isSatellite: false,
+          inKeepout: inKeep,
+          standoffGapMm: localGapMm,
+          flightTimeUs: flight.flightTimeUs,
+        });
+
+        const yBinIdx = clamp(
+          Math.floor(((actualYMm + fieldHalfY) / (2 * fieldHalfY)) * yBins.length),
+          0,
+          yBins.length - 1
+        );
+        yBins[yBinIdx] += mainVolPl;
+
+        const siteKey = r * 10000 + c;
+        if (!swathPlan.bmpSummary) {
+          if (trenchSiteDoseMap.has(siteKey)) {
+            trenchSiteDoseMap.set(siteKey, (trenchSiteDoseMap.get(siteKey) ?? 0) + mainVolPl);
+            sumFootTrenchUm += footUm;
+            countFootTrench += 1;
+          } else if (mesaSiteDoseMap.has(siteKey)) {
+            mesaSiteDoseMap.set(siteKey, (mesaSiteDoseMap.get(siteKey) ?? 0) + mainVolPl);
+            sumFootMesaUm += footUm;
+            countFootMesa += 1;
+          }
+        } else {
+          const targetMap = inTrench ? trenchSiteDoseMap : mesaSiteDoseMap;
+          targetMap.set(siteKey, (targetMap.get(siteKey) ?? 0) + mainVolPl);
+        }
+
+        if (ladderEntry.hasSatellite && effVolPl * satFrac > 0.04) {
+          const sVol = effVolPl * satFrac;
+          const satFlight = integrateDropletBallistics(
+            sVol,
+            effVelMS * 0.55,
+            localGapMm,
+            controls.scanSpeedMmS,
+            rho,
+            noz.wallDeflectionDeg * 1.35
+          );
+          const satDriftMm = computeAlongScanDriftMm(
+            dirSign,
+            satFlight.flightTimeUs,
+            satFlight.couetteDriftUm
+          );
+          const satX = nominalXMm + satDriftMm + totalAbcRowShiftUm / 1000;
+          const satY =
+            nominalYMm +
+            (satFlight.lateralYShiftUm + yawYShiftUm + 4.5 * dirSign) / 1000;
+          const satWetting = substrate.evaluateDropletWetting(sVol, {
+            activeConcurrencyRatio,
+            interRowLagMs: rowLagMs,
+          });
+          const satOverhangUm = computeKeepoutOverhangUm(
+            satX,
+            satY,
+            satWetting.wetFootprintRadiusUm
+          );
+          const satInKeep = satOverhangUm > 0.5;
+          if (satInKeep) {
+            keepoutViolationCount += 1;
+            if (satOverhangUm > maxKeepoutOverhangUm) {
+              maxKeepoutOverhangUm = satOverhangUm;
+            }
+          }
+
+          satelliteArtifactCount += 1;
+          rawDots.push({
+            id: dotId++,
+            nozzleIndex: nozzleIdx,
+            phase: noz.phase,
+            row: noz.row,
+            abcShiftUm: totalAbcRowShiftUm + satDriftMm * 1000,
+            yawYShiftUm,
+            xMm: satX,
+            yMm: satY,
+            nominalXMm,
+            nominalYMm,
+            footprintRadiusUm: satWetting.wetFootprintRadiusUm,
+            dryRadiusUm: satWetting.dryFootprintRadiusUm,
+            dryThicknessNm: satWetting.dryFilmThicknessNm,
+            volumePl: sVol,
+            dryVolumePl: satWetting.dryVolumePl,
+            dpd: fireDpd,
+            passIndex: p,
+            direction,
+            zone: satInKeep
+              ? 'keepout_spill'
+              : inTrench
+                ? 'deep_trench'
+                : 'shallow_mesa',
+            isSatellite: true,
+            inKeepout: satInKeep,
+            standoffGapMm: localGapMm,
+            flightTimeUs: satFlight.flightTimeUs,
+          });
+        }
+      }
+    }
+  }
+
+  let dots = rawDots;
+  let splashCoalescedCount = 0;
+  if (scale1.regime === 'splash_atomization') {
+    const splashMerge = mergeOverdriveSplashClusters(
+      rawDots,
+      nominalFootprintUm,
+      pitchUm,
+      substrate,
+      activeConcurrencyRatio,
+      interRowArrivalLagMs,
+      singleRowMode,
+      rows
+    );
+    dots = splashMerge.mergedDots;
+    splashCoalescedCount = splashMerge.splashCoalescedCount;
+    if (splashMerge.addedOverhangPeakUm > maxKeepoutOverhangUm) {
+      maxKeepoutOverhangUm = splashMerge.addedOverhangPeakUm;
+    }
+    keepoutViolationCount += splashMerge.addedKeepoutViolations;
+  }
+
+  let binMean = 0;
+  for (let i = 0; i < yBins.length; i += 1) binMean += yBins[i];
+  binMean /= Math.max(1, yBins.length);
+  let binVar = 0;
+  for (let i = 0; i < yBins.length; i += 1) binVar += Math.pow(yBins[i] - binMean, 2);
+  const rawMoireCv =
+    binMean > 0 ? (Math.sqrt(binVar / yBins.length) / binMean) * 100 : 0;
+  const yawMoirePenalty = yawYsplitUm * 0.55;
+  const moireContrastPct = controls.moireFreeStepping
+    ? clamp(rawMoireCv * 0.28 + yawMoirePenalty, 1.1, 35.0)
+    : clamp(rawMoireCv * 0.85 + 14.5 + yawMoirePenalty, 15.0, 45.0);
+
+  const pitchBeatProxyPct = controls.moireFreeStepping
+    ? 0
+    : clamp(rawMoireCv * 0.25, 0, 8.0);
+  const jitterPerPassCv =
+    scale1.isJetting && scale1.thresholdJitterCvPct < 50
+      ? scale1.thresholdJitterCvPct / Math.sqrt(Math.max(1, passCount))
+      : 0;
+  const colSpacingUm = colSpacingMm * 1000;
+  const meanFootTrenchUm =
+    countFootTrench > 0 ? sumFootTrenchUm / countFootTrench : nominalFootprintUm;
+  const meanFootMesaUm =
+    countFootMesa > 0 ? sumFootMesaUm / countFootMesa : nominalFootprintUm;
+  const wYTrench = clamp((meanFootTrenchUm / (0.5 * pitchUm) - 0.5) * 0.45, 0, 0.5);
+  const wXTrench = clamp((meanFootTrenchUm / (0.5 * colSpacingUm) - 0.5) * 0.45, 0, 0.5);
+  const wYMesa = clamp((meanFootMesaUm / (0.5 * pitchUm) - 0.5) * 0.45, 0, 0.5);
+  const wXMesa = clamp((meanFootMesaUm / (0.5 * colSpacingUm) - 0.5) * 0.45, 0, 0.5);
+  const smoothSyntheticLattice = !swathPlan.bmpSummary;
+
+  const bowShiftPeakUm =
+    Math.abs(bowBallistics.flightTimeUs - nomBallistics.flightTimeUs) *
+    controls.scanSpeedMmS *
+    1e-3;
+  const uncompZipperUm =
+    2 *
+    ((controls.scanSpeedMmS *
+      (triggerSync.electronicTriggerDelayUs + nomBallistics.flightTimeUs)) /
+      1000 +
+      nomBallistics.couetteDriftUm);
+
+  const aeroDecelPct =
+    scale1.initialVelocityMS > 0.1
+      ? clamp(
+          ((scale1.initialVelocityMS - nomBallistics.impactVelocityMS) /
+            scale1.initialVelocityMS) *
+            100,
+          0,
+          95
+        )
+      : 0;
+
+  return {
+    mainDropDiameterUm: nomBallistics.diameterUm,
+    satelliteDiameterUm: satBallistics?.diameterUm ?? 0,
+    nominalFlightTimeUs: nomBallistics.flightTimeUs,
+    impactVelocityMS: nomBallistics.impactVelocityMS,
+    aerodynamicDecelPct: aeroDecelPct,
+    couetteDriftUm: nomBallistics.couetteDriftUm,
+    bowInducedShiftPeakUm: bowShiftPeakUm,
+    abcPhaseSpreadUm: triggerSync.abcPhaseSpreadUm,
+    rowRegistrationShiftUm,
+    interRowVelocityCombUm,
+    yawYsplitUm,
+    oddEvenPitchPairUm,
+    interRowCoalescenceRisk,
+    swathXTiltPeakUm,
+    zipperPhaseErrorUm:
+      (controls.ballisticFeedforward ? bowShiftPeakUm * 0.45 : uncompZipperUm) +
+      (abcComp ? 0 : triggerSync.abcPhaseSpreadUm * 0.5) +
+      interRowVelocityCombUm,
+    footprintRadiusUm: nominalFootprintUm,
+    wetFootprintRadiusUm: nomWetting.wetFootprintRadiusUm,
+    dryFootprintRadiusUm: nomWetting.dryFootprintRadiusUm,
+    dryFilmThicknessNm: nomWetting.dryFilmThicknessNm,
+    evaporationLossPct: nomWetting.evaporationLossPct,
+    interRowPinningAsymmetryPct,
+    splashCoalescedCount,
+    landingRmsErrorUm: errCount > 0 ? Math.sqrt(sqErrSumUm2 / errCount) : 0,
+    keepoutOverhangUm: maxKeepoutOverhangUm,
+    keepoutViolationCount,
+    satelliteArtifactCount,
+    moireContrastPct,
+    trenchCoverageCvPct: computeZoneUniformityCvPct(
+      trenchSiteDoseMap,
+      wYTrench,
+      wXTrench,
+      smoothSyntheticLattice,
+      jitterPerPassCv,
+      pitchBeatProxyPct,
+      yawYsplitUm
+    ),
+    mesaCoverageCvPct: computeZoneUniformityCvPct(
+      mesaSiteDoseMap,
+      wYMesa,
+      wXMesa,
+      smoothSyntheticLattice,
+      jitterPerPassCv,
+      pitchBeatProxyPct,
+      yawYsplitUm
+    ),
+    passCount,
+    fieldCycleTimeS: stageWindow.fieldCycleTimeS,
+    dots,
+  };
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-theme-mode="auto">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>OpenJetTwin · Seven-Domain Multi-Scale Piezo Inkjet Web3D Digital Twin</title>
+    <meta
+      name="description"
+      content="Clean-room open-source 60 FPS seven-domain Web3D digital twin for multi-nozzle piezoelectric inkjet printheads, independent substrate wetting, and motion stages in explicit SI units."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#11262e" id="meta-theme-color" />
+    <link rel="icon" type="image/svg+xml" href="./brand-mark.svg" />
+    <script>
+      (() => {
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const urlTheme = params.get('theme');
+          const saved = urlTheme || localStorage.getItem('openjettwin-theme-mode') || 'auto';
+          const mode = saved === 'light' || saved === 'dark' || saved === 'auto' ? saved : 'auto';
+          const now = new Date();
+          const mins = now.getHours() * 60 + now.getMinutes();
+          const isDay = mins >= 390 && mins < 1095;
+          const resolved = mode === 'auto' ? (isDay ? 'light' : 'dark') : mode;
+          document.documentElement.dataset.theme = resolved;
+          document.documentElement.dataset.themeMode = mode;
+          const tc = document.getElementById('meta-theme-color');
+          if (tc) tc.setAttribute('content', resolved === 'dark' ? '#11262e' : '#edf3f4');
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

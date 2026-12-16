@@ -1,0 +1,225 @@
+/**
+ * Seven-Domain Orthogonal Printhead, Independent Substrate & Motion-Stage Pipeline (`src/domains/index.ts`).
+ *
+ * Strictly Unidirectional DAG Execution Order:
+ *   1. `domains/substrate` -> Independent substrate material preset, superspreading, solvent dry-film & wafer-bow H(x,y)
+ *   2. `domains/planner`   -> Synthetic Fine/Fast/Hybrid or imported `.bmp` raster swath compiler, golden-ratio Y-step & nozzle duty profile
+ *   3. `domains/printhead` -> Piezo cavity acoustics (Scale 1), orifice open-time latency (Scale 3),
+ *                             & multi-nozzle Poisson manifold + self-heating gain + Δk=±rows walls (Scale 2)
+ *   4. `domains/stage`     -> Pure motion-stage trapezoidal XY acceleration ramp clearance & 2D yaw attitude
+ *   5. `domains/trigger`   -> Configurable XDPI optical encoder PSO + dynamic TDM line-freq gate & flight FF
+ *   6. `domains/ballistics`-> 3D Schiller-Naumann + Couette shear flight, dry-film shrinkage & splash coalescence
+ *   7. `domains/metrology` -> Inverse decoupling calibrator (Δθ_z arcsec / Δx_row / ΔV_row1 / confocal dome)
+ */
+
+import type {
+  CoupledTwinSnapshot,
+  PrintheadPreset,
+  StrategyBenchmarkRow,
+  TwinControlState,
+} from '../contracts/index.ts';
+import {
+  computeSphericalCapFootprintUm,
+  integrateDropletBallistics,
+  mergeOverdriveSplashClusters,
+  solveBallisticsWithDomains,
+} from './ballistics/index.ts';
+import {
+  buildJettingJobExport,
+  runThreeStrategyBenchmarkWithSolver,
+} from './benchmarkAndExport.ts';
+import {
+  buildClosedLoopLockPatch,
+  buildCollinearZeroInput,
+  buildConfocalPrescriptionPayload,
+  buildReproduceDefectPatch,
+  evaluateCapabilityEnvelope,
+  extractConfocalContext,
+  solveConfocalInversion,
+  solveInverseMetrologyCalibration,
+  TYPICAL_YAW_SPLIT_PRESET,
+} from './metrology/index.ts';
+import {
+  compileBmpSwathPassPlan,
+  compileSwathPassPlan,
+  mapBmpPixelToDpd,
+  resolveEffectiveBmpPolarity,
+} from './planner/index.ts';
+import {
+  computeAcousticCoupling,
+  solveScale1Acoustics,
+  solveScale2ManifoldAndCrosstalk,
+  solveScale3OpenTimeLatency,
+} from './printhead/index.ts';
+import {
+  clamp,
+  deterministicHash,
+  GOLDEN_RATIO_CONJUGATE,
+  maxDpdForBpp,
+  normalizeZero,
+  resolveEncoderAndTdmTiming,
+  resolvePaletteDpd,
+} from './sharedPrimitives.ts';
+import {
+  buildStageTrajectoryProfile,
+  solveStageMotionWindow,
+} from './stage/index.ts';
+import {
+  computeSphericalCapWetRadiusUm,
+  evaluateSubstrateDropletWetting,
+  getSubstrateGeometry,
+  getSubstratePresetById,
+  LIST_SUBSTRATE_PRESETS,
+  SUBSTRATE_MATERIAL_PRESETS,
+} from './substrate/index.ts';
+import {
+  ELECTRONIC_TRIGGER_DELAY_US,
+  solveEncoderTriggerSync,
+} from './trigger/index.ts';
+
+export {
+  buildClosedLoopLockPatch,
+  buildCollinearZeroInput,
+  buildConfocalPrescriptionPayload,
+  buildJettingJobExport,
+  buildReproduceDefectPatch,
+  buildStageTrajectoryProfile,
+  clamp,
+  compileBmpSwathPassPlan,
+  compileSwathPassPlan,
+  computeAcousticCoupling,
+  computeSphericalCapFootprintUm,
+  computeSphericalCapWetRadiusUm,
+  deterministicHash,
+  ELECTRONIC_TRIGGER_DELAY_US,
+  evaluateCapabilityEnvelope,
+  evaluateSubstrateDropletWetting,
+  extractConfocalContext,
+  getSubstrateGeometry,
+  getSubstratePresetById,
+  GOLDEN_RATIO_CONJUGATE,
+  integrateDropletBallistics,
+  LIST_SUBSTRATE_PRESETS,
+  mapBmpPixelToDpd,
+  maxDpdForBpp,
+  mergeOverdriveSplashClusters,
+  normalizeZero,
+  resolveEffectiveBmpPolarity,
+  resolveEncoderAndTdmTiming,
+  resolvePaletteDpd,
+  solveBallisticsWithDomains,
+  solveConfocalInversion,
+  solveEncoderTriggerSync,
+  solveInverseMetrologyCalibration,
+  solveScale1Acoustics,
+  solveScale2ManifoldAndCrosstalk,
+  solveScale3OpenTimeLatency,
+  solveStageMotionWindow,
+  SUBSTRATE_MATERIAL_PRESETS,
+  TYPICAL_YAW_SPLIT_PRESET,
+};
+
+/**
+ * Full Seven-Domain Coupled Real-Time Twin Step (< 1.5 ms in browser JS).
+ */
+export function solveCoupledTwin(
+  preset: PrintheadPreset,
+  controls: TwinControlState
+): CoupledTwinSnapshot {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  const substrate = getSubstrateGeometry(controls);
+  const imperialPitchUm = 25400 / Math.max(1, preset.geometry.native_npi);
+  const swathPlan = compileSwathPassPlan(
+    preset,
+    controls,
+    imperialPitchUm,
+    substrate
+  );
+
+  const scale1 = solveScale1Acoustics(preset, controls);
+  const scale3 = solveScale3OpenTimeLatency(preset, controls);
+  const scale2 = solveScale2ManifoldAndCrosstalk(
+    preset,
+    controls,
+    scale1,
+    scale3,
+    swathPlan
+  );
+
+  const stageWindow = solveStageMotionWindow(
+    preset,
+    controls,
+    scale2.imperialPitchUm,
+    scale2.rowOffsetMm,
+    substrate,
+    swathPlan.passCount
+  );
+
+  const nomBallistics = integrateDropletBallistics(
+    Math.max(0.2, scale1.mainDropVolumePl),
+    Math.max(0.5, scale1.initialVelocityMS),
+    controls.baseStandoffMm,
+    controls.scanSpeedMmS,
+    preset.fluid.density_kg_m3
+  );
+  const triggerSync = solveEncoderTriggerSync(
+    preset,
+    controls,
+    scale2.imperialPitchUm,
+    scale2.rowOffsetMm,
+    nomBallistics.flightTimeUs,
+    nomBallistics.couetteDriftUm
+  );
+
+  const scale4 = solveBallisticsWithDomains(
+    preset,
+    controls,
+    scale1,
+    scale2,
+    substrate,
+    swathPlan,
+    stageWindow,
+    triggerSync
+  );
+
+  const metrology = solveInverseMetrologyCalibration(
+    preset,
+    controls,
+    scale2,
+    scale4,
+    stageWindow
+  );
+  const envelope = evaluateCapabilityEnvelope(
+    controls,
+    scale1,
+    scale2,
+    scale3,
+    triggerSync
+  );
+
+  const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  return {
+    solveDurationMs: Math.max(0.05, t1 - t0),
+    preset,
+    controls,
+    substrate,
+    bmpSummary: swathPlan.bmpSummary,
+    scale1,
+    scale2,
+    scale3,
+    scale4,
+    stageWindow,
+    triggerSync,
+    metrology,
+    envelope,
+  };
+}
+
+export function runThreeStrategyBenchmark(
+  preset: PrintheadPreset,
+  baseControls: TwinControlState
+): StrategyBenchmarkRow[] {
+  return runThreeStrategyBenchmarkWithSolver(solveCoupledTwin, preset, baseControls);
+}

@@ -1,0 +1,59 @@
+{
+  "preset_id": "generic_400npi_sharedwall_2pl",
+  "name": "Generic 400 NPI 3-Phase Shared-Wall 2.5 pL UV Monomer Printhead",
+  "reference_source": "Open academic parameterization synthesized from Wijshoff (Phys. Rep. 2010), Voit et al. (Macromol. Mater. Eng. 2011), and Derby (Annu. Rev. Mater. Res. 2010).",
+  "geometry": {
+    "nozzle_count": 512,
+    "rows": 2,
+    "native_npi": 400,
+    "nozzle_radius_um": 9.5,
+    "nozzle_length_um": 42.0,
+    "shared_wall_phases": 3,
+    "row_offset_mm": 2.5,
+    "circulation_mode": "through_flow",
+    "encoder_xdpi": 2540
+  },
+  "acoustics": {
+    "cavity_length_mm": 0.3,
+    "effective_sound_speed_m_s": 1200.0,
+    "damping_tau_us": 1.8,
+    "residual_wave_beta": 0.14,
+    "shared_wall_coupling": 0.08,
+    "manifold_load_drop_max_ratio": 0.14,
+    "tail_braking_factor": 0.12,
+    "subthreshold_agitation_gain": 0.1,
+    "thermal_self_heating_gain": 0.05
+  },
+  "fluid": {
+    "density_kg_m3": 1040.0,
+    "viscosity_mpa_s": 4.5,
+    "surface_tension_mn_m": 31.0,
+    "meniscus_pressure_mbar": -4.5,
+    "contact_angle_deg": 14.0,
+    "open_time_safe_s": 10.0,
+    "open_time_misfire_s": 48.0
+  },
+  "waveform": {
+    "drive_voltage_v": 20.0,
+    "threshold_voltage_v": 10.0,
+    "pulse_width_ns": 250.0,
+    "subpulse_period_ns": 540.0,
+    "nominal_base_drop_pl": 2.5,
+    "nominal_base_velocity_m_s": 5.8,
+    "default_dpd": 1,
+    "bpp_mode": 2,
+    "palette_dpd": [0, 1, 2, 3],
+    "tdm_segments": 2,
+    "tdm_slot_cycles": 20,
+    "dac_step_mv": 25.0
+  },
+  "limits": {
+    "voltage_range_v": [14.0, 32.0],
+    "pulse_width_range_ns": [160.0, 400.0],
+    "max_line_freq_khz_by_bpp": {
+      "1": 36.0,
+      "2": 18.0,
+      "4": 9.0
+    }
+  }
+}

@@ -1,0 +1,25 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Environment & OS
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Strict IP / Clean-Room Firewall (ignore offline local profiles, binary blobs & layout exports)
+local_profiles/*
+!local_profiles/README.md
+*.bin
+*.dat
+*.plt
+*.dll
+*.pyd
+*.exe
+*.gds
+*.gdsii
+*.bmp

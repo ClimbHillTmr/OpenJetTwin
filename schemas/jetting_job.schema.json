@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ClimbHillTmr/OpenJetTwin/schemas/jetting_job.schema.json",
+  "title": "OpenJetTwin Forward Jetting Job & Standoff Map",
+  "description": "Standard vendor-neutral multi-pass firing schedule and stage kinematics input for forward Web3D simulation and visualization.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["job_id", "preset_id", "stage", "passes"],
+  "properties": {
+    "job_id": { "type": "string" },
+    "preset_id": { "type": "string" },
+    "strategy_tag": { "type": "string", "enum": ["fine_multipass", "fast_singlepass", "hybrid_edge_lock", "custom"] },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scan_speed_mm_s", "base_standoff_mm", "bidirectional", "ballistic_feedforward", "moire_free_stepping"],
+      "properties": {
+        "scan_speed_mm_s": { "type": "number", "exclusiveMinimum": 0 },
+        "stage_accel_mm_s2": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Trapezoidal XY motion-stage linear acceleration in mm/s^2."
+        },
+        "base_standoff_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "wafer_bow_amplitude_um": { "type": "number", "minimum": 0 },
+        "dry_zone_span_mm": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Outer keep-out moat and stage acceleration run-up margin outside the central active printing zone in mm."
+        },
+        "row_mode": {
+          "type": "string",
+          "enum": ["dual_row", "single_row_collinear"],
+          "description": "Nozzle row compilation mode: interleaved dual-row staggered mode or single-row collinear two-pass mode."
+        },
+        "head_yaw_deg": {
+          "type": "number",
+          "description": "Static printhead mechanical mounting yaw angle theta_yaw in degrees."
+        },
+        "row_timing_trim_um": {
+          "type": "number",
+          "description": "Optical encoder inter-row along-scan timing delay trim (delta_x_row) in micrometers."
+        },
+        "inter_row_velocity_delta_pct": {
+          "type": "number",
+          "description": "Row 1 versus Row 0 droplet ejection velocity differential in percent."
+        },
+        "bidirectional": { "type": "boolean" },
+        "ballistic_feedforward": { "type": "boolean" },
+        "moire_free_stepping": { "type": "boolean" },
+        "phase_isolated_firing": { "type": "boolean" },
+        "abc_phase_compensation": {
+          "type": "boolean",
+          "description": "Enable intra-row ABC 3-phase firing delay compensation and encoder row delay lock."
+        }
+      }
+    },
+    "passes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pass_index", "direction", "y_subpixel_shift_um", "palette_dpd", "events"],
+        "properties": {
+          "pass_index": { "type": "integer", "minimum": 0 },
+          "direction": { "type": "string", "enum": ["+X", "-X"] },
+          "y_subpixel_shift_um": { "type": "number" },
+          "palette_dpd": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+          "events": {
+            "type": "array",
+            "description": "Compact list of [column_tick, nozzle_index, level_code] events.",
+            "items": {
+              "type": "array",
+              "items": { "type": "integer" },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        }
+      }
+    }
+  }
+}

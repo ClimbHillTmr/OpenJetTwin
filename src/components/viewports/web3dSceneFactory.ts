@@ -1,0 +1,245 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { getCanvasPalette } from '../../utils/themeAndI18n';
+
+export type CanvasPalette = ReturnType<typeof getCanvasPalette>;
+
+export const MAX_NOZZLE_INSTANCES = 1400;
+export const MAX_RAIN_INSTANCES = 1800;
+export const MAX_LANDED_INSTANCES = 4500;
+export const Z_EXAG = 3.2;
+
+export type ColorMode3D = 'dual_row' | 'abc_phase' | 'volume_droop';
+
+export function waferBowZ(xMm: number, yMm: number, bowUm: number): number {
+  const r2 = (xMm * xMm) / 25 + (yMm * yMm) / 16;
+  return -(bowUm / 1000) * Math.min(1.15, r2 * 0.55) * Z_EXAG;
+}
+
+export interface Web3DSceneHandles {
+  renderer: THREE.WebGLRenderer;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  controls: OrbitControls;
+  headGroup: THREE.Group;
+  headBody: THREE.Mesh;
+  headEdges: THREE.LineSegments;
+  headBodyMat: THREE.MeshStandardMaterial;
+  headEdgeMat: THREE.LineBasicMaterial;
+  row0Rail: THREE.LineSegments;
+  row0RailMat: THREE.LineBasicMaterial;
+  row1Rail: THREE.LineSegments;
+  row1RailMat: THREE.LineBasicMaterial;
+  nozzleMesh: THREE.InstancedMesh;
+  pressureLine: THREE.Line;
+  pressureLineMat: THREE.LineBasicMaterial;
+  waferGeom: THREE.PlaneGeometry;
+  keepoutBorder: THREE.LineLoop;
+  keepoutMat: THREE.LineBasicMaterial;
+  fiducialLines: THREE.LineSegments;
+  fiducialMat: THREE.LineBasicMaterial;
+  stageTrajectoryGroup: THREE.Group;
+  stageCvLine: THREE.Line;
+  stageCvMat: THREE.LineBasicMaterial;
+  stageRampLines: THREE.LineSegments;
+  stageRampMat: THREE.LineBasicMaterial;
+  stageGatePosts: THREE.LineSegments;
+  stageGateMat: THREE.LineBasicMaterial;
+  rainMesh: THREE.InstancedMesh;
+  landedMesh: THREE.InstancedMesh;
+}
+
+/**
+ * Constructs Three.js scene, lights, wafer surface, stage trajectory group,
+ * dual-row printhead group, and InstancedMesh pools for Viewport 2.
+ */
+export function createWeb3DSceneHandles(
+  container: HTMLElement,
+  pal: CanvasPalette
+): Web3DSceneHandles {
+  const width = Math.max(280, container.clientWidth);
+  const height = Math.max(230, container.clientHeight);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(pal.web3dBg);
+  scene.fog = new THREE.FogExp2(pal.web3dBg, 0.012);
+
+  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 160);
+  camera.position.set(11.8, -13.0, 9.4);
+  camera.up.set(0, 0, 1);
+
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    preserveDrawingBuffer: true,
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(width, height);
+  container.innerHTML = '';
+  container.appendChild(renderer.domElement);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.target.set(0, -0.3, 1.3);
+  controls.maxDistance = 44;
+  controls.minDistance = 2.8;
+
+  scene.add(new THREE.HemisphereLight('#e5f3f5', '#1b353f', 1.05));
+  const dirLight1 = new THREE.DirectionalLight('#ffffff', 1.38);
+  dirLight1.position.set(10, -12, 18);
+  scene.add(dirLight1);
+  const dirLight2 = new THREE.DirectionalLight('#8bcac8', 0.72);
+  dirLight2.position.set(-12, 10, 8);
+  scene.add(dirLight2);
+
+  const gridHelper = new THREE.GridHelper(20, 20, pal.web3dGridMajor, pal.web3dGridMinor);
+  gridHelper.rotation.x = Math.PI / 2;
+  gridHelper.position.z = -0.55;
+  scene.add(gridHelper);
+
+  const waferGeom = new THREE.PlaneGeometry(10.2, 8.2, 56, 44);
+  waferGeom.setAttribute(
+    'color',
+    new THREE.BufferAttribute(new Float32Array(waferGeom.attributes.position.count * 3), 3)
+  );
+  const waferMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.42,
+    metalness: 0.25,
+    side: THREE.DoubleSide,
+  });
+  scene.add(new THREE.Mesh(waferGeom, waferMat));
+
+  const keepoutMat = new THREE.LineBasicMaterial({ color: pal.alertStroke });
+  const keepoutBorder = new THREE.LineLoop(new THREE.BufferGeometry(), keepoutMat);
+  scene.add(keepoutBorder);
+
+  const fiducialMat = new THREE.LineBasicMaterial({ color: pal.sandStroke });
+  const fiducialLines = new THREE.LineSegments(new THREE.BufferGeometry(), fiducialMat);
+  scene.add(fiducialLines);
+
+  const stageTrajectoryGroup = new THREE.Group();
+  const stageCvMat = new THREE.LineBasicMaterial({ color: pal.sageStroke });
+  const stageCvLine = new THREE.Line(new THREE.BufferGeometry(), stageCvMat);
+  stageTrajectoryGroup.add(stageCvLine);
+
+  const stageRampMat = new THREE.LineBasicMaterial({ color: pal.sandStroke });
+  const stageRampLines = new THREE.LineSegments(new THREE.BufferGeometry(), stageRampMat);
+  stageTrajectoryGroup.add(stageRampLines);
+
+  const stageGateMat = new THREE.LineBasicMaterial({
+    color: pal.driveStroke,
+    transparent: true,
+    opacity: 0.65,
+  });
+  const stageGatePosts = new THREE.LineSegments(new THREE.BufferGeometry(), stageGateMat);
+  stageTrajectoryGroup.add(stageGatePosts);
+  scene.add(stageTrajectoryGroup);
+
+  const headGroup = new THREE.Group();
+  const headBodyGeom = new THREE.BoxGeometry(1.85, 9.2, 1.15);
+  const headBodyMat = new THREE.MeshStandardMaterial({
+    color: pal.web3dHeadBody,
+    metalness: 0.55,
+    roughness: 0.32,
+    transparent: true,
+    opacity: 0.86,
+  });
+  const headBody = new THREE.Mesh(headBodyGeom, headBodyMat);
+  headBody.position.set(0, 0, 0.62);
+  headGroup.add(headBody);
+
+  const headEdgeMat = new THREE.LineBasicMaterial({
+    color: pal.web3dHeadEdge,
+    transparent: true,
+    opacity: 0.52,
+  });
+  const headEdges = new THREE.LineSegments(new THREE.EdgesGeometry(headBodyGeom), headEdgeMat);
+  headEdges.position.copy(headBody.position);
+  headGroup.add(headEdges);
+
+  const row0RailMat = new THREE.LineBasicMaterial({
+    color: pal.driveStroke,
+    transparent: true,
+    opacity: 0.82,
+  });
+  const row0Rail = new THREE.LineSegments(new THREE.BufferGeometry(), row0RailMat);
+  headGroup.add(row0Rail);
+
+  const row1RailMat = new THREE.LineBasicMaterial({
+    color: pal.sandStroke,
+    transparent: true,
+    opacity: 0.82,
+  });
+  const row1Rail = new THREE.LineSegments(new THREE.BufferGeometry(), row1RailMat);
+  headGroup.add(row1Rail);
+
+  const nozGeom = new THREE.CylinderGeometry(0.042, 0.03, 0.14, 8);
+  nozGeom.rotateX(Math.PI / 2);
+  const nozzleMesh = new THREE.InstancedMesh(
+    nozGeom,
+    new THREE.MeshBasicMaterial({ color: '#ffffff' }),
+    MAX_NOZZLE_INSTANCES
+  );
+  nozzleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  headGroup.add(nozzleMesh);
+
+  const pressureLineMat = new THREE.LineBasicMaterial({ color: pal.sandStroke });
+  const pressureLine = new THREE.Line(new THREE.BufferGeometry(), pressureLineMat);
+  headGroup.add(pressureLine);
+  scene.add(headGroup);
+
+  const rainMesh = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(1, 10, 10),
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.18, metalness: 0.1 }),
+    MAX_RAIN_INSTANCES
+  );
+  rainMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  rainMesh.frustumCulled = false;
+  scene.add(rainMesh);
+
+  const capGeom = new THREE.SphereGeometry(1, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.5);
+  capGeom.rotateX(Math.PI / 2);
+  const landedMesh = new THREE.InstancedMesh(
+    capGeom,
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.25, metalness: 0.12 }),
+    MAX_LANDED_INSTANCES
+  );
+  landedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  landedMesh.frustumCulled = false;
+  scene.add(landedMesh);
+
+  return {
+    renderer,
+    scene,
+    camera,
+    controls,
+    headGroup,
+    headBody,
+    headEdges,
+    headBodyMat,
+    headEdgeMat,
+    row0Rail,
+    row0RailMat,
+    row1Rail,
+    row1RailMat,
+    nozzleMesh,
+    pressureLine,
+    pressureLineMat,
+    waferGeom,
+    keepoutBorder,
+    keepoutMat,
+    fiducialLines,
+    fiducialMat,
+    stageTrajectoryGroup,
+    stageCvLine,
+    stageCvMat,
+    stageRampLines,
+    stageRampMat,
+    stageGatePosts,
+    stageGateMat,
+    rainMesh,
+    landedMesh,
+  };
+}

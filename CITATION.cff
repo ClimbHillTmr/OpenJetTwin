@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use OpenJetTwin in your research, presentations, or teaching, please cite it using the metadata below."
+title: "OpenJetTwin: Clean-Room Multi-Scale Web3D Digital Twin for Industrial Piezoelectric Inkjet Printheads"
+version: 0.2.0
+date-released: 2026-12-16
+license: MIT
+repository-code: "https://github.com/ClimbHillTmr/OpenJetTwin"
+url: "https://climbhilltmr.github.io/OpenJetTwin/"
+abstract: >-
+  Clean-room open-source, vendor-agnostic, real-time 60 FPS seven-domain Web3D
+  digital twin for multi-nozzle piezoelectric inkjet printheads, independent
+  substrate wetting, .bmp raster swath compilation, and linear-motor motion
+  stages, coupling 1D Bogy-Talke cavity acoustics, multi-nozzle Poisson manifold
+  hydraulics, open-time meniscus latency, and 3D aerodynamic standoff ballistics
+  in explicit SI units.
+authors:
+  - name: "OpenJetTwin Contributors"
+keywords:
+  - piezoelectric inkjet
+  - digital twin
+  - Web3D
+  - acoustic cavity modeling
+  - manifold hydraulics
+  - droplet ballistics
+  - adaptive planarization
+  - nanoimprint lithography
