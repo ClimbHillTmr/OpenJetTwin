@@ -210,7 +210,7 @@ export function solveCoupledTwin(
     scale2.imperialPitchUm,
     scale2.rowOffsetMm,
     nomBallistics.flightTimeUs,
-    nomBallistics.couetteDriftUm
+    nomBallistics.couetteEntrainmentUm
   );
 
   const scale4 = solveBallisticsWithDomains(
@@ -226,10 +226,10 @@ export function solveCoupledTwin(
 
   const metrology = solveInverseMetrologyCalibration(
     preset,
-    controls,
     scale2,
     scale4,
-    stageWindow
+    stageWindow,
+    triggerSync
   );
   const envelope = evaluateCapabilityEnvelope(
     controls,

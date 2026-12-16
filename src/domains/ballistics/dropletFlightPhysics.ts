@@ -3,28 +3,48 @@ import { computeSphericalCapWetRadiusUm } from '../substrate/substrateWettingSol
 
 const AIR_DENSITY_KG_M3 = 1.204;
 const AIR_VISCOSITY_PA_S = 1.825e-5;
+const GRAVITY_M_S2 = 9.81;
 
-export interface DropletFlightResult {
+export interface DropletBallisticsSample {
   diameterUm: number;
   flightTimeUs: number;
+  impactVelMS: number;
+  /** Backwards-compatible alias for impactVelMS */
   impactVelocityMS: number;
+  /** Substrate-entrained forward carry x_air(t_f) [um] */
+  couetteEntrainmentUm: number;
+  /** Net substrate-frame aerodynamic lag (V_scan * t_f - couetteEntrainmentUm) [um] */
+  netAeroLagUm: number;
+  /** Backwards-compatible alias for couetteEntrainmentUm */
   couetteDriftUm: number;
   lateralYShiftUm: number;
 }
 
+export type DropletFlightResult = DropletBallisticsSample;
+
+/**
+ * Coupled 2D/3D Schiller-Naumann aerodynamic drag integrator in the physical
+ * moving-substrate / stationary-head reference frame:
+ * - Droplet launches at nozzle exit z = H with vx(0) = 0, vy(0) = v0*sin(alpha), vz(0) = -v0*cos(alpha).
+ * - Substrate moves at +V_scan; Couette air flow profile is u_air(z) = V_scan * (1 - z / H).
+ * - Relative velocity (vx - u_air(z), vy, vz) drives C_D(Re) uniformly across (ax, ay, az).
+ */
 export function integrateDropletBallistics(
   volumePl: number,
-  v0MS: number,
-  standoffGapMm: number,
+  initVelMS: number,
+  standoffMm: number,
   scanSpeedMmS: number,
-  densityKgM3: number,
-  lateralDeflectionDeg = 0
-): DropletFlightResult {
-  if (volumePl <= 1e-4 || v0MS <= 0.1) {
+  fluidDensityKgM3: number,
+  lateralAngleDeg = 0
+): DropletBallisticsSample {
+  if (volumePl <= 1e-4 || initVelMS <= 0.1) {
     return {
       diameterUm: 0,
       flightTimeUs: 0,
+      impactVelMS: 0,
       impactVelocityMS: 0,
+      couetteEntrainmentUm: 0,
+      netAeroLagUm: 0,
       couetteDriftUm: 0,
       lateralYShiftUm: 0,
     };
@@ -33,56 +53,106 @@ export function integrateDropletBallistics(
   const volM3 = volumePl * 1e-15;
   const diameterM = Math.cbrt((6 * volM3) / Math.PI);
   const diameterUm = diameterM * 1e6;
-  const massKg = densityKgM3 * volM3;
+  const massKg = fluidDensityKgM3 * volM3;
   const areaM2 = 0.25 * Math.PI * diameterM * diameterM;
-  const gapM = clamp(standoffGapMm, 0.2, 4.0) * 1e-3;
-  const vScanMS = scanSpeedMmS * 1e-3;
+  const gapM = clamp(standoffMm, 0.2, 4.0) * 1e-3;
+  const vScanMS = Math.max(0, scanSpeedMmS) * 1e-3;
 
-  let z = 0;
-  let vz = v0MS;
-  let vxRelAir = 0;
-  let xCouetteM = 0;
+  const lateralRad = (lateralAngleDeg * Math.PI) / 180;
+  let z = gapM;
+  let xAirM = 0;
+  let yM = 0;
+  let vx = 0;
+  let vy = initVelMS * Math.sin(lateralRad);
+  let vz = -Math.max(0.1, initVelMS * Math.cos(lateralRad));
   let tS = 0;
-  const dt = 3.0e-6;
-  const maxSteps = 800;
 
-  for (let step = 0; step < maxSteps && z < gapM; step += 1) {
-    const speed = Math.max(0.05, vz);
-    const re = (AIR_DENSITY_KG_M3 * speed * diameterM) / AIR_VISCOSITY_PA_S;
-    const cd = (24 / Math.max(1e-4, re)) * (1 + 0.15 * Math.pow(re, 0.687));
-    const dragForce = 0.5 * AIR_DENSITY_KG_M3 * areaM2 * cd * speed * speed;
-    const az = -dragForce / massKg + 9.81;
+  const dt = 5.0e-6;
+  const maxSteps = 4000;
+  const reCoeff = (AIR_DENSITY_KG_M3 * diameterM) / AIR_VISCOSITY_PA_S;
+  const dragPrefactor = (0.5 * AIR_DENSITY_KG_M3 * areaM2) / massKg;
 
-    const localAirVx = (z / gapM) * 0.55 * vScanMS;
-    const stokesTau = (densityKgM3 * diameterM * diameterM) / (18 * AIR_VISCOSITY_PA_S);
-    const axCouette = (localAirVx - vxRelAir) / Math.max(1e-6, stokesTau);
+  const evalAccel = (
+    zPos: number,
+    vxCur: number,
+    vyCur: number,
+    vzCur: number
+  ): { ax: number; ay: number; az: number } => {
+    const zClamped = zPos < 0 ? 0 : zPos > gapM ? gapM : zPos;
+    const uAir = vScanMS * (1 - zClamped / gapM);
+    const vRelX = vxCur - uAir;
+    const vRelY = vyCur;
+    const vRelZ = vzCur;
+    const vRel = Math.hypot(vRelX, vRelY, vRelZ);
+    if (vRel <= 1e-9) {
+      return { ax: 0, ay: 0, az: -GRAVITY_M_S2 };
+    }
+    const re = Math.max(1e-4, reCoeff * vRel);
+    const cd = (24 / re) * (1 + 0.15 * Math.pow(re, 0.687));
+    const factor = dragPrefactor * cd * vRel;
+    return {
+      ax: -factor * vRelX,
+      ay: -factor * vRelY,
+      az: -factor * vRelZ - GRAVITY_M_S2,
+    };
+  };
 
-    const nextZ = z + vz * dt;
-    if (nextZ >= gapM) {
-      const frac = (gapM - z) / Math.max(1e-6, vz * dt);
+  for (let step = 0; step < maxSteps && z > 0; step += 1) {
+    const a1 = evalAccel(z, vx, vy, vz);
+    const zMid = z + vz * dt;
+    const vxMid = vx + a1.ax * dt;
+    const vyMid = vy + a1.ay * dt;
+    const vzMid = Math.min(-0.25, vz + a1.az * dt);
+    const a2 = evalAccel(zMid, vxMid, vyMid, vzMid);
+
+    const avgAx = 0.5 * (a1.ax + a2.ax);
+    const avgAy = 0.5 * (a1.ay + a2.ay);
+    const avgAz = 0.5 * (a1.az + a2.az);
+    const nextVz = Math.min(-0.25, vz + avgAz * dt);
+    const stepVz = 0.5 * (vz + nextVz);
+    const nextZ = z + stepVz * dt;
+
+    if (nextZ <= 0) {
+      const frac = clamp(z / Math.max(1e-12, -stepVz * dt), 0, 1);
       const subDt = dt * frac;
+      const subVxEnd = vx + avgAx * subDt;
+      const subVyEnd = vy + avgAy * subDt;
+      const subVzEnd = Math.min(-0.25, vz + avgAz * subDt);
+      xAirM += 0.5 * (vx + subVxEnd) * subDt;
+      yM += 0.5 * (vy + subVyEnd) * subDt;
+      vx = subVxEnd;
+      vy = subVyEnd;
+      vz = subVzEnd;
       tS += subDt;
-      vz = Math.max(0.25, vz + az * subDt);
-      xCouetteM += vxRelAir * subDt;
-      z = gapM;
+      z = 0;
       break;
     }
 
+    const nextVx = vx + avgAx * dt;
+    const nextVy = vy + avgAy * dt;
+    xAirM += 0.5 * (vx + nextVx) * dt;
+    yM += 0.5 * (vy + nextVy) * dt;
+    vx = nextVx;
+    vy = nextVy;
+    vz = nextVz;
     z = nextZ;
-    vz = Math.max(0.25, vz + az * dt);
-    vxRelAir += axCouette * dt;
-    xCouetteM += vxRelAir * dt;
     tS += dt;
   }
 
-  const lateralYShiftUm =
-    standoffGapMm * 1000 * Math.tan((lateralDeflectionDeg * Math.PI) / 180);
+  const flightTimeUs = tS * 1e6;
+  const impactVelMS = Math.hypot(vx, vy, vz);
+  const couetteEntrainmentUm = xAirM * 1e6;
+  const netAeroLagUm = Math.max(0, scanSpeedMmS * flightTimeUs * 1e-3 - couetteEntrainmentUm);
+  const lateralYShiftUm = yM * 1e6;
 
   return {
     diameterUm,
-    flightTimeUs: tS * 1e6,
-    impactVelocityMS: vz,
-    couetteDriftUm: xCouetteM * 1e6,
+    flightTimeUs,
+    impactVelMS,
+    impactVelocityMS: impactVelMS,
+    couetteEntrainmentUm,
+    netAeroLagUm,
+    couetteDriftUm: couetteEntrainmentUm,
     lateralYShiftUm,
   };
 }

@@ -16,7 +16,7 @@ export function buildStageTrajectoryProfile(
   sampleCount = 96
 ): StageTrajectoryProfile {
   const vTarget = Math.max(10, scanSpeedMmS);
-  const aStage = Math.max(200, stageAccelMmS2);
+  const aStage = Math.max(50, stageAccelMmS2);
   const runupMm = Math.max(0.4, targetBounds.outerKeepoutMarginXMm);
   const turnaroundHalfSpanMm = targetBounds.dieHalfX + runupMm;
 

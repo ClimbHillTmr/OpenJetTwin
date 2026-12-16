@@ -68,6 +68,7 @@ export interface Scale4BallisticsResult {
   impactVelocityMS: number;
   aerodynamicDecelPct: number;
   couetteDriftUm: number;
+  netAeroLagUm?: number;
   bowInducedShiftPeakUm: number;
   abcPhaseSpreadUm: number;
   rowRegistrationShiftUm: number;
@@ -134,6 +135,8 @@ export interface MetrologyCalibrationReport {
   accelRampDistanceMm: number;
   keepoutRunupMarginMm: number;
   isConstantVelocityCleared: boolean;
+  identifiability: 'full_bidirectional' | 'unidirectional_ambiguous' | 'insufficient_data';
+  sampleDotCount: number;
   alignmentGrade: 'A+_locked' | 'B_minor_drift' | 'C_recalibration_needed' | 'D_critical_defect';
 }
 

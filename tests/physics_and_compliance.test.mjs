@@ -24,6 +24,7 @@ import {
   buildReproduceDefectPatch,
   extractConfocalContext,
   solveConfocalInversion,
+  solveInverseMetrologyCalibration,
   TYPICAL_YAW_SPLIT_PRESET,
 } from '../src/domains/metrology/index.ts';
 import {
@@ -203,8 +204,14 @@ test('Domain 06 (Ballistics) & Domain 07 (Metrology Inverse Decoupling Calibrato
 
   assert.ok(Math.abs(misaligned.metrology.inferredHeadYawDeg - 0.2) < 0.002);
   assert.ok(Math.abs(misaligned.metrology.recommendedThetaZAdjustArcsec - -720.0) < 5.0);
-  assert.equal(misaligned.metrology.recommendedRowDelayTrimUm, -6.0);
-  assert.equal(misaligned.metrology.recommendedInterRowVelTrimDeltaPct, -4.0);
+  assert.ok(
+    Math.abs(misaligned.metrology.recommendedRowDelayTrimUm - -6.0) <= 0.35,
+    `Expected recommendedRowDelayTrimUm within +-0.35 um of -6.0, got ${misaligned.metrology.recommendedRowDelayTrimUm}`
+  );
+  assert.ok(
+    Math.abs(misaligned.metrology.recommendedInterRowVelTrimDeltaPct - -4.0) <= 0.35,
+    `Expected recommendedInterRowVelTrimDeltaPct within +-0.35% of -4.0, got ${misaligned.metrology.recommendedInterRowVelTrimDeltaPct}`
+  );
   assert.ok(misaligned.metrology.recommendedRow1VoltageTrimDeltaV < -0.2);
 
   const calibrated = solveCoupledTwin(preset400, {
@@ -478,6 +485,246 @@ test('Pillar 2 (JettingJob Replay): importedJob replays exact events & pass indi
     assert.ok(
       snap.scale4.passSummaries[i].cumulativeCoveragePct >=
         snap.scale4.passSummaries[i - 1].cumulativeCoveragePct
+    );
+  }
+});
+
+test('Pillar 3 (Coupled 2D Frame Consistency & Feedforward Sign): Couette entrainment reduces netAeroLagUm < V_scan * t_f and zero-misalignment feedforward lands centered on nominalXMm', () => {
+  const sample = integrateDropletBallistics(2.5, 5.8, 1.0, 120, 1040);
+  assert.ok(Number.isFinite(sample.impactVelMS) && sample.impactVelMS > 0 && sample.impactVelMS < 5.8);
+  assert.ok(sample.couetteEntrainmentUm > 0);
+  const ballisticUm = 120 * sample.flightTimeUs * 1e-3;
+  assert.ok(
+    sample.netAeroLagUm > 0 && sample.netAeroLagUm < ballisticUm,
+    `Expected 0 < netAeroLagUm (${sample.netAeroLagUm}) < ballistic V_scan*t_f (${ballisticUm})`
+  );
+  assert.ok(Math.abs(sample.netAeroLagUm - (ballisticUm - sample.couetteEntrainmentUm)) < 1e-6);
+
+  const c = {
+    ...baseControls(preset400),
+    waferBowUm: 0,
+    activeConcurrencyPct: 5,
+    rowMode: 'single_row_collinear',
+    headYawDeg: 0,
+    rowTimingTrimUm: 0,
+    interRowVelocityDeltaPct: 0,
+    ballisticFeedforward: true,
+    abcPhaseCompensation: true,
+  };
+  const snap = solveCoupledTwin(preset400, c);
+  const mainDots = snap.scale4.dots.filter((d) => !d.isSatellite);
+  assert.ok(mainDots.length > 50);
+  const meanDxUm =
+    mainDots.reduce((acc, d) => acc + (d.xMm - d.nominalXMm) * 1000, 0) / mainDots.length;
+  assert.ok(
+    Math.abs(meanDxUm) < 0.25,
+    `Expected zero systematic feedforward bias at aligned single-row nominal, got ${meanDxUm.toFixed(4)} um`
+  );
+});
+
+test('Pillar 3 (Stage Ramp Velocity Coupling): intruded ramp lowers outer-edge local scanSpeed, alters flightTime/drift, and increases trapezoidal fieldCycleTimeS', () => {
+  const c = {
+    ...baseControls(preset400),
+    scanSpeedMmS: 120,
+    stageAccelMmS2: 250,
+    dryZoneSpanMm: 0.5,
+    waferBowUm: 0,
+    ballisticFeedforward: false,
+  };
+  const snap = solveCoupledTwin(preset400, c);
+  assert.equal(snap.stageWindow.isConstantVelocityCleared, false);
+
+  const mainDots = snap.scale4.dots.filter((d) => !d.isSatellite);
+  const edgeDots = mainDots.filter((d) => Math.abs(d.nominalXMm) > snap.substrate.dieHalfX - 0.55);
+  const centerDots = mainDots.filter((d) => Math.abs(d.nominalXMm) < 0.35);
+  assert.ok(edgeDots.length > 0 && centerDots.length > 0);
+
+  const edgeDot = edgeDots[0];
+  const centerDot = centerDots[0];
+  const edgeSpeed = snap.stageWindow.trajectory.speedAtXMm(edgeDot.nominalXMm);
+  const centerSpeed = snap.stageWindow.trajectory.speedAtXMm(centerDot.nominalXMm);
+  assert.ok(
+    edgeSpeed < centerSpeed - 5.0,
+    `Expected outer-edge local speed (${edgeSpeed.toFixed(2)}) < center speed (${centerSpeed.toFixed(2)})`
+  );
+  assert.notEqual(edgeDot.flightTimeUs, centerDot.flightTimeUs);
+
+  const edgeDriftUm = Math.abs(edgeDot.xMm - edgeDot.nominalXMm) * 1000;
+  const centerDriftUm = Math.abs(centerDot.xMm - centerDot.nominalXMm) * 1000;
+  assert.ok(
+    Math.abs(edgeDriftUm - centerDriftUm) > 2.0,
+    `Expected visible ramp drift difference between edge (${edgeDriftUm.toFixed(2)} um) and center (${centerDriftUm.toFixed(2)} um)`
+  );
+
+  const fieldLengthMm = Math.max(
+    12.0,
+    2 * (snap.substrate.dieHalfX + snap.substrate.outerKeepoutMarginXMm)
+  );
+  assert.ok(
+    snap.stageWindow.fieldCycleTimeS >
+      (snap.swathPlan.passCount * fieldLengthMm) / snap.stageWindow.scanSpeedMmS
+  );
+});
+
+test('Pillar 3 (Genuine Domain 07 Non-Tautological Inversion): recovers yaw, trim, and velocity delta solely from scale4 dots without controls', () => {
+  const c = {
+    ...baseControls(preset400),
+    headYawDeg: 0.12,
+    rowTimingTrimUm: 6.0,
+    interRowVelocityDeltaPct: 4.0,
+  };
+  const snap = solveCoupledTwin(preset400, c);
+  assert.equal(solveInverseMetrologyCalibration.length, 5);
+
+  const rep = solveInverseMetrologyCalibration(
+    preset400,
+    snap.scale2,
+    snap.scale4,
+    snap.stageWindow,
+    snap.triggerSync
+  );
+  assert.equal(rep.identifiability, 'full_bidirectional');
+  assert.equal(rep.sampleDotCount, snap.scale4.dots.filter((d) => !d.isSatellite).length);
+  assert.ok(
+    Math.abs(rep.inferredHeadYawDeg - 0.12) <= 0.003,
+    `Expected inferredHeadYawDeg within +-0.003 deg of 0.12, got ${rep.inferredHeadYawDeg}`
+  );
+  assert.ok(
+    Math.abs(rep.recommendedRowDelayTrimUm - -6.0) <= 0.35,
+    `Expected recommendedRowDelayTrimUm within +-0.35 um of -6.0, got ${rep.recommendedRowDelayTrimUm}`
+  );
+  assert.ok(
+    Math.abs(rep.recommendedInterRowVelTrimDeltaPct - -4.0) <= 0.35,
+    `Expected recommendedInterRowVelTrimDeltaPct within +-0.35% of -4.0, got ${rep.recommendedInterRowVelTrimDeltaPct}`
+  );
+});
+
+test('Pillar 3 (Unidirectional Identifiability): fast_singlepass reports unidirectional_ambiguous and recovers headYawDeg cleanly with zero NaN', () => {
+  const snap = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    strategy: 'fast_singlepass',
+    dpd: 3,
+    headYawDeg: 0.12,
+    rowTimingTrimUm: 6.0,
+    interRowVelocityDeltaPct: 4.0,
+  });
+  assert.equal(snap.scale4.dots.some((d) => d.direction === '-X'), false);
+  assert.equal(snap.metrology.identifiability, 'unidirectional_ambiguous');
+  assert.ok(
+    Math.abs(snap.metrology.inferredHeadYawDeg - 0.12) <= 0.005,
+    `Expected unidirectional inferredHeadYawDeg within +-0.005 deg of 0.12, got ${snap.metrology.inferredHeadYawDeg}`
+  );
+  for (const [k, v] of Object.entries(snap.metrology)) {
+    if (typeof v === 'number') {
+      assert.ok(Number.isFinite(v), `Metrology field ${k} is not finite: ${v}`);
+    }
+  }
+});
+
+test('Pillar 3 (Deterministic Threshold Jitter Propagation): near-threshold voltage increases interior dot-volume dispersion vs nominal 20.0 V', () => {
+  const nomSnap = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    dpd: 3,
+    bppMode: 2,
+    driveVoltageV: 20.0,
+    activeConcurrencyPct: 10,
+  });
+
+  // 1) Stock preset400 right near ejection threshold (dpd=3 at 15.0 V vs 20.0 V)
+  const stockNearSnap = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    dpd: 3,
+    bppMode: 2,
+    driveVoltageV: 15.0,
+    activeConcurrencyPct: 10,
+  });
+  assert.equal(stockNearSnap.scale1.isJetting, true);
+  assert.ok(stockNearSnap.scale1.thresholdJitterCvPct > nomSnap.scale1.thresholdJitterCvPct);
+
+  // 2) Preset with threshold_voltage_v = 14.0 driven at threshold + 0.3 V (14.3 V)
+  const nearFloorPreset = {
+    ...preset400,
+    waveform: {
+      ...preset400.waveform,
+      threshold_voltage_v: 14.0,
+      drive_voltage_v: 15.0,
+      nominal_base_velocity_m_s: 12.0,
+    },
+    limits: { ...preset400.limits, voltage_range_v: [14.0, 32.0] },
+  };
+  const nearThreshSnap = solveCoupledTwin(nearFloorPreset, {
+    ...baseControls(nearFloorPreset),
+    dpd: 3,
+    bppMode: 2,
+    driveVoltageV: 14.0 + 0.3,
+    activeConcurrencyPct: 10,
+  });
+  assert.equal(nearThreshSnap.scale1.isJetting, true);
+  assert.ok(
+    nearThreshSnap.scale1.thresholdJitterCvPct > nomSnap.scale1.thresholdJitterCvPct + 6.0
+  );
+
+  const volCvPct = (snap) => {
+    const vols = snap.scale4.dots
+      .filter((d) => !d.isSatellite && d.zone === 'deep_trench' && d.dpd === 3)
+      .map((d) => d.volumePl);
+    assert.ok(vols.length > 50);
+    const mean = vols.reduce((a, b) => a + b, 0) / vols.length;
+    const variance = vols.reduce((a, v) => a + (v - mean) * (v - mean), 0) / vols.length;
+    return (Math.sqrt(variance) / mean) * 100;
+  };
+
+  const nomCv = volCvPct(nomSnap);
+  const stockNearCv = volCvPct(stockNearSnap);
+  const nearCv = volCvPct(nearThreshSnap);
+  assert.ok(
+    stockNearCv > nomCv * 1.4,
+    `Expected stock near-threshold CV (${stockNearCv.toFixed(3)}%) > 1.4x nominal (${nomCv.toFixed(3)}%)`
+  );
+  assert.ok(
+    nearCv > nomCv * 3.0,
+    `Expected threshold+0.3V volume CV (${nearCv.toFixed(3)}%) > 3x nominal (${nomCv.toFixed(3)}%)`
+  );
+});
+
+test('Pillar 3 (Satellite Physics): satellite volume uses ladderEntry.satShare and satellite Y has zero hardcoded +4.5 um jump when wallDeflectionDeg === 0', () => {
+  const snap = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    strategy: 'fast_singlepass',
+    bppMode: 2,
+    dpd: 3,
+    driveVoltageV: 24.0,
+    phaseIsolatedFiring: true,
+    injectFaultNozzles: false,
+  });
+
+  const satDots = snap.scale4.dots.filter((d) => d.isSatellite);
+  const mainBySite = new Map();
+  for (const d of snap.scale4.dots) {
+    if (!d.isSatellite) {
+      mainBySite.set(`${d.passIndex}:${d.nozzleIndex}:${d.nominalXMm.toFixed(6)}`, d);
+    }
+  }
+  assert.ok(satDots.length > 20);
+  for (const sat of satDots) {
+    const ladderEntry = snap.scale1.dpdLadder[sat.dpd - 1];
+    assert.equal(ladderEntry.hasSatellite, true);
+    assert.ok(Math.abs(ladderEntry.satShare - 0.14) > 0.05);
+
+    const main = mainBySite.get(
+      `${sat.passIndex}:${sat.nozzleIndex}:${sat.nominalXMm.toFixed(6)}`
+    );
+    assert.ok(main, 'Expected matching main dot for satellite');
+    const realizedShare = sat.volumePl / (main.volumePl + sat.volumePl);
+    assert.ok(
+      Math.abs(realizedShare - ladderEntry.satShare) < 1e-6,
+      `Expected satShare ${ladderEntry.satShare}, got ${realizedShare}`
+    );
+    const noz = snap.scale2.nozzles[sat.nozzleIndex];
+    assert.equal(noz.wallDeflectionDeg, 0);
+    assert.ok(
+      Math.abs(sat.yMm - main.yMm) < 1e-9,
+      `Expected zero hardcoded Y jump when wallDeflectionDeg === 0, got ${(sat.yMm - main.yMm) * 1000} um`
     );
   }
 });

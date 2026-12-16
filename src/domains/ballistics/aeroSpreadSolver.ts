@@ -15,10 +15,12 @@ import type {
 import {
   clamp,
   columnTickToNominalXMm,
+  deterministicHash,
   nozzleIndexToNominalYMm,
 } from '../sharedPrimitives.ts';
 import {
   computeSphericalCapFootprintUm,
+  type DropletBallisticsSample,
   integrateDropletBallistics,
 } from './dropletFlightPhysics.ts';
 import { mergeOverdriveSplashClusters } from './splashClusterMerger.ts';
@@ -169,11 +171,9 @@ export function solveBallisticsWithDomains(
       controls.scanSpeedMmS,
       rho
     );
-    interRowVelocityCombUm =
-      Math.abs(row1Ballistics.flightTimeUs - nomBallistics.flightTimeUs) *
-        controls.scanSpeedMmS *
-        1e-3 +
-      Math.abs(row1Ballistics.couetteDriftUm - nomBallistics.couetteDriftUm);
+    interRowVelocityCombUm = Math.abs(
+      row1Ballistics.netAeroLagUm - nomBallistics.netAeroLagUm
+    );
   }
 
   const representativeArrayVolPl =
@@ -241,18 +241,99 @@ export function solveBallisticsWithDomains(
   }
   const maxLadderIdx = Math.max(0, scale1.dpdLadder.length - 1);
 
+  // Per-solve quantized memoization for 2D ballistics ODE & wetting evaluation (preserves <= 15 ms solve budget)
+  const ballisticsNumCache = new Map<number, DropletBallisticsSample>();
+  const ballisticsStrCache = new Map<string, DropletBallisticsSample>();
+  const integrateBallisticsCached = (
+    volumePl: number,
+    initVelMS: number,
+    standoffMm: number,
+    localScanSpeedMmS: number,
+    lateralAngleDeg = 0
+  ): DropletBallisticsSample => {
+    const qVol = Math.round(volumePl * 50);
+    const qVel = Math.round(initVelMS * 200);
+    const qGap = Math.round(standoffMm * 200);
+    const qSpd = Math.round(localScanSpeedMmS * 4);
+    const qLat = Math.round(lateralAngleDeg * 50);
+    if (
+      qLat === 0 &&
+      qVol >= 0 &&
+      qVol < 16384 &&
+      qVel >= 0 &&
+      qVel < 16384 &&
+      qGap >= 0 &&
+      qGap < 1024 &&
+      qSpd >= 0 &&
+      qSpd < 4096
+    ) {
+      const numKey = ((qVol * 16384 + qVel) * 1024 + qGap) * 4096 + qSpd;
+      const hit = ballisticsNumCache.get(numKey);
+      if (hit) return hit;
+      const sample = integrateDropletBallistics(
+        qVol / 50,
+        qVel / 200,
+        qGap / 200,
+        qSpd / 4,
+        rho,
+        0
+      );
+      ballisticsNumCache.set(numKey, sample);
+      return sample;
+    }
+    const strKey = `${qVol}|${qVel}|${qGap}|${qSpd}|${qLat}`;
+    const hit = ballisticsStrCache.get(strKey);
+    if (hit) return hit;
+    const sample = integrateDropletBallistics(
+      qVol / 50,
+      qVel / 200,
+      qGap / 200,
+      qSpd / 4,
+      rho,
+      qLat / 50
+    );
+    ballisticsStrCache.set(strKey, sample);
+    return sample;
+  };
+
+  const wettingNumCache = new Map<number, ReturnType<typeof substrate.evaluateDropletWetting>>();
+  const wettingStrCache = new Map<string, ReturnType<typeof substrate.evaluateDropletWetting>>();
+  const evaluateWettingCached = (volumePl: number, rowLagMs: number) => {
+    const qVol = Math.round(volumePl * 100);
+    const qLag = Math.round(rowLagMs * 100);
+    if (qVol >= 0 && qLag >= 0 && qLag < 131072) {
+      const numKey = qVol * 131072 + qLag;
+      const hit = wettingNumCache.get(numKey);
+      if (hit) return hit;
+      const evaluated = substrate.evaluateDropletWetting(qVol / 100, {
+        activeConcurrencyRatio,
+        interRowLagMs: qLag / 100,
+      });
+      wettingNumCache.set(numKey, evaluated);
+      return evaluated;
+    }
+    const strKey = `${qVol}|${qLag}`;
+    const hit = wettingStrCache.get(strKey);
+    if (hit) return hit;
+    const evaluated = substrate.evaluateDropletWetting(qVol / 100, {
+      activeConcurrencyRatio,
+      interRowLagMs: qLag / 100,
+    });
+    wettingStrCache.set(strKey, evaluated);
+    return evaluated;
+  };
+
   const computeAlongScanDriftMm = (
     dirSign: 1 | -1,
-    flightTimeUs: number,
-    couetteDriftUm: number
+    localScanSpeedMmS: number,
+    netAeroLagUm: number
   ): number =>
     dirSign *
-      ((controls.scanSpeedMmS *
+      ((localScanSpeedMmS *
         (triggerSync.electronicTriggerDelayUs +
-          triggerSync.meanPhaseDelayUs +
-          flightTimeUs)) /
+          (abcComp ? triggerSync.meanPhaseDelayUs : 0))) /
         1e6 +
-        couetteDriftUm / 1000) -
+        netAeroLagUm / 1000) -
     (controls.ballisticFeedforward
       ? dirSign * triggerSync.feedforwardFlightOffsetMm
       : 0);
@@ -299,7 +380,18 @@ export function solveBallisticsWithDomains(
     if (isFirstDropAfterStandby && noz.isMisfire) return;
 
     const ladderEntry = scale1.dpdLadder[Math.min(maxLadderIdx, fireDpd - 1)];
-    const effVolPl = ladderEntry.volumePl * noz.channelVolumeFactor;
+    const jitterFactor =
+      scale1.isJetting && scale1.thresholdJitterCvPct < 50
+        ? clamp(
+            1 +
+              (deterministicHash(dotId, 71) - 0.5) *
+                2 *
+                (scale1.thresholdJitterCvPct / 100),
+            0.35,
+            1.65
+          )
+        : 1.0;
+    const effVolPl = ladderEntry.volumePl * noz.channelVolumeFactor * jitterFactor;
     const effVelMS =
       ladderEntry.velocityMS *
       noz.steadyVelocityFactor *
@@ -309,30 +401,29 @@ export function solveBallisticsWithDomains(
 
     const inTrench = isInsideDeepTrench(nominalXMm, nominalYMm);
     const localGapMm = localStandoffGapMm(nominalXMm, nominalYMm);
-    const satFrac = ladderEntry.hasSatellite ? 0.14 : 0;
+    const localScanSpeedMmS = stageWindow.trajectory.speedAtXMm(nominalXMm);
+    const satFrac = ladderEntry.hasSatellite
+      ? clamp(ladderEntry.satShare, 0, 0.45)
+      : 0;
     const mainVolPl = effVolPl * (1 - satFrac);
 
-    const flight = integrateDropletBallistics(
+    const flight = integrateBallisticsCached(
       mainVolPl,
       effVelMS,
       localGapMm,
-      controls.scanSpeedMmS,
-      rho,
+      localScanSpeedMmS,
       noz.wallDeflectionDeg
     );
     const driftMm = computeAlongScanDriftMm(
       dirSign,
-      flight.flightTimeUs,
-      flight.couetteDriftUm
+      localScanSpeedMmS,
+      flight.netAeroLagUm
     );
     const actualXMm = nominalXMm + driftMm + totalAbcRowShiftUm / 1000;
     const actualYMm =
       nominalYMm + (flight.lateralYShiftUm + yawYShiftUm) / 1000;
 
-    const dotWetting = substrate.evaluateDropletWetting(mainVolPl, {
-      activeConcurrencyRatio,
-      interRowLagMs: rowLagMs,
-    });
+    const dotWetting = evaluateWettingCached(mainVolPl, rowLagMs);
     const footUm = dotWetting.wetFootprintRadiusUm;
 
     const errUm =
@@ -398,27 +489,22 @@ export function solveBallisticsWithDomains(
 
     if (ladderEntry.hasSatellite && effVolPl * satFrac > 0.04) {
       const sVol = effVolPl * satFrac;
-      const satFlight = integrateDropletBallistics(
+      const satFlight = integrateBallisticsCached(
         sVol,
         effVelMS * 0.55,
         localGapMm,
-        controls.scanSpeedMmS,
-        rho,
+        localScanSpeedMmS,
         noz.wallDeflectionDeg * 1.35
       );
       const satDriftMm = computeAlongScanDriftMm(
         dirSign,
-        satFlight.flightTimeUs,
-        satFlight.couetteDriftUm
+        localScanSpeedMmS,
+        satFlight.netAeroLagUm
       );
       const satX = nominalXMm + satDriftMm + totalAbcRowShiftUm / 1000;
       const satY =
-        nominalYMm +
-        (satFlight.lateralYShiftUm + yawYShiftUm + 4.5 * dirSign) / 1000;
-      const satWetting = substrate.evaluateDropletWetting(sVol, {
-        activeConcurrencyRatio,
-        interRowLagMs: rowLagMs,
-      });
+        nominalYMm + (satFlight.lateralYShiftUm + yawYShiftUm) / 1000;
+      const satWetting = evaluateWettingCached(sVol, rowLagMs);
       const satOverhangUm = computeKeepoutOverhangUm(
         satX,
         satY,
@@ -475,7 +561,9 @@ export function solveBallisticsWithDomains(
         preset.geometry.nozzle_count - 1
       );
       const noz = scale2.nozzles[nozzleIdx];
-      if (!noz || noz.faultType === 'dead' || !scale1.isJetting) continue;
+      if (!noz || !noz.isEnabledForPattern || noz.faultType === 'dead' || !scale1.isJetting) {
+        continue;
+      }
 
       const nominalXMm = columnTickToNominalXMm(
         ev.columnTick,
@@ -619,16 +707,13 @@ export function solveBallisticsWithDomains(
   const wXMesa = clamp((meanFootMesaUm / (0.5 * colSpacingUm) - 0.5) * 0.45, 0, 0.5);
   const smoothSyntheticLattice = swathPlan.patternSource === 'synthetic';
 
-  const bowShiftPeakUm =
-    Math.abs(bowBallistics.flightTimeUs - nomBallistics.flightTimeUs) *
-    controls.scanSpeedMmS *
-    1e-3;
+  const bowShiftPeakUm = Math.abs(
+    bowBallistics.netAeroLagUm - nomBallistics.netAeroLagUm
+  );
   const uncompZipperUm =
     2 *
-    ((controls.scanSpeedMmS *
-      (triggerSync.electronicTriggerDelayUs + nomBallistics.flightTimeUs)) /
-      1000 +
-      nomBallistics.couetteDriftUm);
+    ((controls.scanSpeedMmS * triggerSync.electronicTriggerDelayUs) / 1000 +
+      nomBallistics.netAeroLagUm);
 
   const aeroDecelPct =
     scale1.initialVelocityMS > 0.1
@@ -730,7 +815,8 @@ export function solveBallisticsWithDomains(
     nominalFlightTimeUs: nomBallistics.flightTimeUs,
     impactVelocityMS: nomBallistics.impactVelocityMS,
     aerodynamicDecelPct: aeroDecelPct,
-    couetteDriftUm: nomBallistics.couetteDriftUm,
+    couetteDriftUm: nomBallistics.couetteEntrainmentUm,
+    netAeroLagUm: nomBallistics.netAeroLagUm,
     bowInducedShiftPeakUm: bowShiftPeakUm,
     abcPhaseSpreadUm: triggerSync.abcPhaseSpreadUm,
     rowRegistrationShiftUm,

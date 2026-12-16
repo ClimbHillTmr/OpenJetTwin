@@ -70,12 +70,13 @@ export function solveEncoderTriggerSync(
   const abcComp = controls.abcPhaseCompensation ?? true;
   const rowTimingTrimUm = controls.rowTimingTrimUm ?? 0;
 
+  // Substrate-frame ballistic travel minus Couette air entrainment = net aerodynamic lag
   const feedforwardFlightOffsetMm =
     (scanSpeedMmS *
       (ELECTRONIC_TRIGGER_DELAY_US +
         (abcComp ? meanPhaseDelayUs : 0) +
         nominalFlightTimeUs)) /
-      1e6 +
+      1e6 -
     nominalCouetteDriftUm / 1000;
 
   const baseEncoderRowHalfShiftUm =

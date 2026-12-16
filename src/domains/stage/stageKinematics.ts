@@ -24,7 +24,7 @@ export function solveStageMotionWindow(
   const singleRowMode = rows > 1 && controls.rowMode === 'single_row_collinear';
 
   const scanSpeedMmS = Math.max(10, controls.scanSpeedMmS);
-  const stageAccelMmS2 = Math.max(200, controls.stageAccelMmS2 ?? 2000);
+  const stageAccelMmS2 = Math.max(50, controls.stageAccelMmS2 ?? 2000);
   const turnaroundOverheadS = 0.24;
 
   const accelRampDistanceMm = (scanSpeedMmS * scanSpeedMmS) / (2 * stageAccelMmS2);
@@ -61,8 +61,13 @@ export function solveStageMotionWindow(
     12.0,
     2 * (targetBounds.dieHalfX + targetBounds.outerKeepoutMarginXMm)
   );
+  const passTraverseTimeS =
+    fieldLengthMm >= 2 * accelRampDistanceMm
+      ? rampDurationPerPassMs / 1000 +
+        (fieldLengthMm - 2 * accelRampDistanceMm) / scanSpeedMmS
+      : 2 * Math.sqrt(fieldLengthMm / stageAccelMmS2);
   const fieldCycleTimeS =
-    passCount * (fieldLengthMm / scanSpeedMmS + turnaroundOverheadS);
+    passCount * (passTraverseTimeS + turnaroundOverheadS);
 
   const projectNozzleYawOffset = (
     row: number,
