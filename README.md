@@ -4,7 +4,7 @@
 
 **Clean-Room Three-Pillar Causal & Seven-Domain Web3D Inkjet Digital Twin**
 
-*01 Jetting Studio · 02 Pass-by-Pass Swath Plan · 03 Landing, Spreading & Spectral Orchard Thin-Film Leveling*
+*01 Jetting & Standoff Landing · 02 Streamlined Swath Plan (Rect/Hex/BMP) · 03 Spreading & Log-Scale Orchard Thin-Film Leveling*
 
 **English** · **[简体中文 (README.zh-CN.md)](README.zh-CN.md)**
 
@@ -20,9 +20,17 @@
 
 ### Overview
 
-**`OpenJetTwin`** (`v0.3.0`) is a clean-room open-source, browser-native (`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` morphing liquid film) forward-physics and inverse-metrology digital twin for multi-nozzle piezoelectric inkjet printheads, independent substrate wetting & capillary leveling, and linear-motor motion stages.
+**`OpenJetTwin`** (`v0.4.0`) is a clean-room open-source, browser-native (`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` morphing liquid film) forward-physics and inverse-metrology digital twin for multi-nozzle piezoelectric inkjet printheads, independent substrate wetting & capillary leveling, and linear-motor motion stages.
 
-Structured around a **Three-Pillar Causal Studio** (**`1 Jetting` → `2 Print Plan` → `3 Land·Spread·Level`**) plus a one-click **`Overview`** strip and a collapsible 5-accordion **`Engineering Drawer`**, the workspace keeps first-screen controls down to **~6 core parameters per active stage** while executing a **Seven-Domain Orthogonal DAG + 2D Spectral Orchard Leveling Engine** (`src/contracts/` + `src/domains/{substrate, planner, printhead, stage, trigger, ballistics, leveling, metrology}`) entirely in browser RAM (`<= 15 ms` full coupled solve + spectral build; `<= 4 ms` per `0–2000 ms` leveling time scrub) with zero backend or external CDN dependencies.
+Structured around a **zero-scroll single-screen Three-Pillar Causal Studio** (`100dvh` verified at `1440×900` & `1280×800`) connected by a live clickable **`Upstream Context Chain Bar`** (**`1 Jetting & Landing` → `2 Print Plan` → `3 Spread & Level`**) plus a one-click **`Overview`** strip, discrete **engineering steppers** (`[-]`/`[+]` + preset chips), and a collapsible 5-accordion **`Engineering Drawer`**, the workspace keeps first-screen controls down to **4–5 core stepped parameters per active stage** while executing a **Seven-Domain Orthogonal DAG + 2D Spectral Orchard Leveling Engine** (`src/contracts/` + `src/domains/{substrate, planner, printhead, stage, trigger, ballistics, leveling, metrology}`) entirely in browser RAM (`<= 15 ms` full coupled solve + spectral build; `<= 4 ms` per `0 ms – 600 s` log-scale leveling scrub) with zero backend or external CDN dependencies.
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/stage1_jetting_flight.png" alt="Stage 1: 5-Phase Waveform & Standoff Flight Landing"><br><sub><b>01 · 5-Phase Waveform & Standoff H₀ Flight</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/stage2_swath_plan.png" alt="Stage 2: Streamlined Multi-Pass & Hex Swath Plan"><br><sub><b>02 · Pattern, Passes (Rect/Hex), Rows & ABC</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/stage3_thin_film_leveling.png" alt="Stage 3: 2D/1D/Web3D Spectral Orchard Thin-Film Leveling"><br><sub><b>03 · 2D Film, 1D Profile & Log-Scale Orchard Leveling</b></sub></td>
+  </tr>
+</table>
 
 Across Inkjet Adaptive Planarization (IAP), UV Nanoimprint Lithography (UV-NIL), OLED/QD pixel printing, and functional electronics, `OpenJetTwin` answers four core engineering questions in real time:
 
@@ -35,13 +43,13 @@ Across Inkjet Adaptive Planarization (IAP), UV Nanoimprint Lithography (UV-NIL),
 
 ### Three-Pillar Causal Studio & Engineering Drawer
 
-- **Pillar 01 · Jetting Studio ([`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx))** — **6 core controls** (`Drive Voltage V`, `Pulse Width t_p` with `t_ac` resonance snap, `1..6 dpd`, `Sub-Pulse Period Δt_sub`, `Nominal Viscosity μ` with live `ΔT → μ_eff`, `Surface Tension γ`) + shortcut to Fluidics drawer. Features a scrubbable `V(t) / p(t)` oscilloscope locked to a `0–99 µs` solver-driven meniscus/ligament breakup strobe (`Play/Pause`, `0.3×/1.0×` slow-mo), live Derby `(Re, We, Z)` printability window, and `1..6 dpd` ladder.
-- **Pillar 02 · Pass-by-Pass Swath Plan Studio ([`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx))** — **6 core controls** (inline `Pattern Source` with Synthetic die, 3 built-in `.bmp` templates, & drag-and-drop `.BMP` dropzone; `Swath Strategy`; `1/2/4 bpp`; `Multi-Row` vs. `Collinear rows×`; `Quasi-Periodic Anti-Moiré`; `Edge Guard Band`). Features an interactive pass-by-pass Swath Player (`All Passes` / `P1..PN`, `Play Sweep`, Underlay/Zones/Arrows toggles), Raw vs. Quantized `0..N dpd` BMP histogram, and dynamic unbiased Live 3-Strategy Comparison.
-- **Pillar 03 · Landing, Spreading & Thin-Film Leveling Lab ([`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx))** — **6 core controls** (`V_scan`, `H_0`, `Substrate Preset`, `θ_c`, `φ_solid`, and `0–2000 ms` Leveling Timeline with Play/Pause, `Dry` cure toggle, `0.5 / 0.8 / 1.6 mm` Patch FOV, & optional `Coffee-Ring Edge Flow`). Offers **3 complementary lenses**:
-  1. **`2D Film & Profile` (Default)**: Colorblind-safe Teal–Amber–Ivory `128 × 128` height map $h(x,y,t)$ with draggable X/Y cross-section crosshair & live `(h_0, h(t), h_dry)` readout + synchronized 1D cross-section profile `h(x)` and impact spreading badge (`We_imp`, `β_max`, `K_imp`, `Coal %`).
+- **Pillar 01 · Jetting & Aerodynamic Landing Studio ([`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx))** — **5 stepped controls** (`Drive Voltage V` ±0.5 V, `Pulse Width t_p` ±10 ns with `t_ac` resonance snap, `1..6 dpd`, `Standoff Height H_0` 0.5–2.5 mm, `Scan Speed V_scan` 60–240 mm/s) + compact `μ / γ` mini-steppers & Fluidics drawer shortcut. Features a complete **5-phase drive waveform** (`1 Pre-Pull → 2 Dwell → 3 Push → 4 Tail Brake → 5 Ringdown`) + cavity pressure `p(t)` oscilloscope synced to the `0–99 µs` meniscus/ligament breakup strobe, a live **Standoff $H_0$ Aerodynamic Flight & Landing Canvas** ([`flightTrajectoryRenderer.ts`](src/components/viewports/flightTrajectoryRenderer.ts)) showing Couette shear arrows, curved main/satellite trajectories, and landing offset $\Delta x$, plus a compact Derby `(Re, We, Z)` window.
+- **Pillar 02 · Streamlined Swath Plan Studio ([`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx))** — Focused cleanly on **4 universal planning levers**: ① **Pattern** (`Uniform Rect`, `Hexagonal Lattice`, 3 built-in `.bmp` templates, or drag-and-drop `.BMP` dropzone), ② **Passes & Pitch** (`1P / 2P / 4P / 6P` + optional target pitch `a`), ③ **Dual-Row vs. Single-Row Collinear**, and ④ **ABC 3-Phase Channels** (`ABC Compensation`, `Phase-Isolated Firing`, & `A/B/C` nozzle coloring). Pairs the interactive Pass-by-Pass Swath Player with an inherited upstream summary card (`V_drop`, `a`, `Δt_pass`, predicted `h_wet`, `2R vs a` coalescence check) and inline `.bmp` histogram.
+- **Pillar 03 · Spreading, Coalescence & Thin-Film Leveling Lab ([`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx))** — **4 stepped controls** (`Substrate Preset`, `θ_c` 0.5°–32°, `φ_solid` 40%–100%, and **Log-Scale Leveling Timeline** `0ms / 10ms / 100ms / 1s / 10s / 100s / 600s / Dry` with Play/Pause, `0.5 / 0.8 / 1.6 mm` Patch FOV, optional `Coffee-Ring`, & `Multi-Pass Wet-on-Pinned` toggle). Uses a **one-screen 12-column side-by-side layout** across **3 complementary lenses**:
+  1. **`2D Film & Profile` (Default)**: Square colorblind-safe Teal–Amber–Ivory `128 × 128` height map $h(x,y,t)$ on the left (`7 cols`) paired side-by-side with the synchronized 1D cross-section profile `h(x)`, 2×3 metrology KPI grid (`2R vs a`, `Coal %`, `Ra`, `PV`, `Planarization %`, `Orchard τ / h_dry`), and impact-spreading / wet-on-pinned diagnostics on the right (`5 cols`).
   2. **`Landing 6× Loupe` ([`Viewport3DotMatrix.tsx`](src/components/Viewport3DotMatrix.tsx))**: Sub-micron inspector with $V_x(x)$ stage-ramp velocity strip, `6×` caliper loupe (with dashed dry-film shrinkage rings & `.BMP` underlay), hover probe, and Anti-Moiré heatmap.
-  3. **`Web3D Film & Rain`**: Two-scale 3D switcher between **`Micro Film (0.50 / 0.80 / 1.60 mm)`** ([`web3dMicroFilmFactory.ts`](src/components/viewports/web3dMicroFilmFactory.ts))—a live morphing `128 × 128` continuous liquid surface with `Iso / Cross-Section / Top-Down` presets & PNG capture—and **`Macro Wafer & Gantry (10 mm)`** ([`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)) showing multi-row physical rails (`rows >= 1`), ramp gate ribbon, falling droplet rain, bowed wafer, glowing leveling ROI frame, and $\theta_c$-scaled landed spherical caps.
-- **`Pipeline Overview` ([`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx))** — 3-column causal summary strip (`01 Jetting` → `02 Print Plan` → `03 Leveling`) with live mini-canvases, headline KPIs, `ROM_ANALYTICAL_SI` solve-time badge, and one-click drilldown.
+  3. **`Web3D Film & Rain`**: Two-scale 3D switcher between **`Micro Film (0.50 / 0.80 / 1.60 mm)`** ([`web3dMicroFilmFactory.ts`](src/components/viewports/web3dMicroFilmFactory.ts))—a live morphing `128 × 128` continuous liquid surface—and **`Macro Wafer & Gantry (10 mm)`** ([`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)) showing multi-row physical rails (`rows >= 1`), row-balanced falling droplet rain, bowed wafer, glowing ROI frame, and $\theta_c$-scaled landed spherical caps.
+- **`Upstream Context Chain Bar` ([`UpstreamContextBar.tsx`](src/components/stages/UpstreamContextBar.tsx)) & `Pipeline Overview` ([`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx))** — Always-visible 28 px causal inheritance bar linking Stage 1 → 2 → 3 live metrics (`V_drop`, `H_0`, `Δx`, `Lattice/Passes`, `2R vs a`, `τ`) plus a one-screen 3-column summary overview.
 - **`Engineering Drawer` ([`EngineeringDrawer.tsx`](src/components/drawer/EngineeringDrawer.tsx)) & [`ConfocalMetrologyModal.tsx`](src/components/ConfocalMetrologyModal.tsx)** — Closed-by-default `420 px` slide-over drawer with 5 collapsible accordions (`1. Stage Kinematics & Ramp` with `V_x(x)` sparkline; `2. Fluidics Manifold & Thermal` with 1D Poisson droop sparkline; `3. Encoder, Yaw & Alignment`; `4. Dot-Matrix Inverse Metrology` with `identifiability` & Confocal Inverter; `5. Clean-Room & Schema JSON I/O`).
 
 ---
@@ -133,11 +141,11 @@ OpenJetTwin/
 │   │   ├── leveling/                         # Pure-TS Radix-2 2D DCT-II, Mundo/Pasandideh-Fard impact & Orchard leveling solver
 │   │   └── metrology/                        # Genuine dot-residual inversion (identifiability) & confocal prescription inverter
 │   ├── components/
-│   │   ├── HeaderBar.tsx                     # Compact causal navigation bar, preset picker, Drawer toggle, Theme & EN/中
-│   │   ├── stages/                           # Stage1Jetting, Stage2Plan, Stage3Leveling & PipelineOverview
-│   │   ├── drawer/EngineeringDrawer.tsx      # Closed-by-default 5-accordion auxiliary rig, metrology & Schema JSON drawer
-│   │   ├── dock/SliderRow.tsx                # Shared SI parameter slider control
-│   │   ├── viewports/                        # Dedicated 2D Canvas (oscilloscope, swath, film height, 6x loupe) & Web3D engines
+│   │   ├── HeaderBar.tsx                     # 44 px causal navigation bar, preset picker, Drawer toggle, Theme & EN/中
+│   │   ├── stages/                           # UpstreamContextBar, Stage1Jetting, Stage2Plan, Stage3Leveling, PipelineOverview & log-timeline helpers
+│   │   ├── drawer/                           # EngineeringDrawer (5 accordions) & drawerHelpers
+│   │   ├── dock/                             # StepperControl, stepperHelpers & SliderRow
+│   │   ├── viewports/                        # 2D Canvas (5-phase osc, flight/standoff H0, swath, film height, 6x loupe) & Web3D engines
 │   │   ├── Viewport2Web3D.tsx                # Macro Wafer & Gantry (10 mm) Three.js InstancedMesh viewport
 │   │   ├── Viewport3DotMatrix.tsx            # Landing 6x Loupe, stage ramp track & Moiré inspector
 │   │   └── ConfocalMetrologyModal.tsx        # Confocal measured-input 3-axis orthogonal inverter modal
@@ -186,7 +194,7 @@ npm run dev
 @software{openjettwin2026,
   author       = {{OpenJetTwin Contributors}},
   title        = {{OpenJetTwin: Clean-Room Three-Pillar Multi-Scale Web3D Digital Twin for Industrial Piezoelectric Inkjet Printheads}},
-  version      = {0.3.0},
+  version      = {0.4.0},
   year         = {2026},
   publisher    = {GitHub},
   url          = {https://github.com/ClimbHillTmr/OpenJetTwin}

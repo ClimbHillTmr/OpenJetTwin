@@ -839,7 +839,7 @@ export function renderAcousticsOscilloscopeCanvas({
     ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
     ctx.fillText('0µs', 6, barY + 7);
     ctx.textAlign = 'right';
-    ctx.fillText('99µs', w - 4, h - 2);
+    ctx.fillText('99µs', w - 8, barY + 7);
   }
 
   ctx.restore();

@@ -1,8 +1,8 @@
 {
   "name": "open-jet-twin",
   "private": false,
-  "version": "0.3.0",
-  "description": "Clean-room open-source Web3D digital twin for piezo inkjet printing: Jetting, Pass-by-Pass Swath Planning, Droplet Landing, Spreading & 2D Spectral Orchard Thin-Film Leveling",
+  "version": "0.4.0",
+  "description": "Clean-room one-screen Web3D digital twin for piezo inkjet printing: 5-Phase Jetting & Standoff Flight, Streamlined Multi-Pass/Hex Swath Planning, and 2D Spectral Orchard Thin-Film Leveling",
   "type": "module",
   "license": "MIT",
   "keywords": [

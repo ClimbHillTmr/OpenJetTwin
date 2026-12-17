@@ -1,19 +1,23 @@
 cff-version: 1.2.0
 message: "If you use OpenJetTwin in your research, presentations, or teaching, please cite it using the metadata below."
 title: "OpenJetTwin: Clean-Room Three-Pillar Web3D Digital Twin for Piezoelectric Inkjet Jetting, Swath Planning, and Thin-Film Leveling"
-version: 0.3.0
-date-released: 2026-12-16
+version: 0.4.0
+date-released: 2026-12-17
 license: MIT
 repository-code: "https://github.com/ClimbHillTmr/OpenJetTwin"
 url: "https://climbhilltmr.github.io/OpenJetTwin/"
 abstract: >-
-  Clean-room open-source, vendor-agnostic, real-time Web3D digital twin for
-  industrial piezoelectric inkjet printing organized around three causal
-  physical pillars: (1) Jetting & drop formation with two-pass thermal-viscosity
-  coupling and active meniscus gates, (2) Pass-by-pass swath planning with
-  pure-TS .bmp compilation and canonical JettingJob replay, and (3) Coupled 2D
-  aerodynamic droplet landing, impact spreading kinetics, and coalescence-gated
-  reflective spectral Orchard capillary thin-film leveling in explicit SI units.
+  Clean-room open-source, vendor-agnostic, one-screen real-time Web3D digital
+  twin for industrial piezoelectric inkjet printing organized around three
+  causal physical pillars with a live upstream inheritance chain and discrete
+  engineering steppers: (1) 5-phase Pull-Dwell-Push-Brake-Ringdown jetting with
+  two-pass thermal-viscosity coupling, active meniscus gates, and standoff
+  height H0 aerodynamic landing simulation, (2) streamlined 4-lever swath
+  planning (Rect/Hex/.BMP patterns, 1P-6P passes, dual/single row, ABC 3-phase
+  channels, and canonical JettingJob replay), and (3) side-by-side 2D/1D/Web3D
+  droplet spreading, coalescence-gated reflective spectral Orchard capillary
+  thin-film leveling (0 ms to 600 s log timeline with multi-pass wet-on-pinned
+  coupling) in explicit SI units.
 authors:
   - name: "OpenJetTwin Contributors"
 keywords:

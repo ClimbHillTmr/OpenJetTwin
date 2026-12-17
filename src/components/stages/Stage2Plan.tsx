@@ -783,7 +783,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
 
               <label className="ojt-subcard flex items-center justify-between gap-2 px-2 py-1 cursor-pointer">
                 <span className="text-[10.5px] font-medium" style={{ color: 'var(--ink)' }}>
-                  {zh ? '同排相位隔离 (0-Wall)' : 'Phase-Isolated (0-Wall)'}
+                  {zh ? '同排相位隔离 (TDM)' : 'Phase-Isolated (TDM)'}
                 </span>
                 <input
                   type="checkbox"

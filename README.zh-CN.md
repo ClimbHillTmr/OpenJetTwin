@@ -4,7 +4,7 @@
 
 **三支柱因果工作台 · 七域正交物理与二维谱方法薄膜流平 Web3D 喷墨数字孪生**
 
-*01 出墨工作室 · 02 逐趟打印方案 · 03 落点·铺展·Orchard 毛细流平实验室*
+*01 出墨与气动着陆 · 02 极简四要素打印方案（矩形/六方/BMP） · 03 铺展与对数时间轴 Orchard 薄膜流平*
 
 **[English (README.md)](README.md)** · **简体中文**
 
@@ -20,9 +20,17 @@
 
 ### 项目定位与因果三支柱设计
 
-**`OpenJetTwin`** (`v0.3.0`) 是一套 `100%` 厂商中立、零商业保密（Zero-NDA）载荷、纯浏览器原生运行（`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` 实时变形连续液膜）的多喷嘴压电喷墨与运动机台实时正向物理暨逆向计量数字孪生平台。
+**`OpenJetTwin`** (`v0.4.0`) 是一套 `100%` 厂商中立、零商业保密（Zero-NDA）载荷、纯浏览器原生运行（`60 FPS` WebGL / `THREE.InstancedMesh` + `128 × 128` 实时变形连续液膜）的多喷嘴压电喷墨与运动机台实时正向物理暨逆向计量数字孪生平台。
 
-界面围绕喷墨制造的天然物理因果链组织为**三支柱因果工作室**（**`1 出墨` → `2 打印方案` → `3 落点·铺展·流平`**），配合一键切换的**`总览 (Pipeline Overview)`**及默认收起的五组折叠**`工程辅控抽屉`**，将首屏控制项收敛至**每阶段 ~6 个核心参数**；底层在浏览器内存中完整执行**七域正交有向无环图（DAG）+ 二维反射谱 Orchard 薄膜流平求解器**（`src/contracts/` + `src/domains/{substrate, planner, printhead, stage, trigger, ballistics, leveling, metrology}`），单次全链路耦合求解与 `128 × 128` 谱构建耗时 **`<= 15 ms`**，`0–2000 ms` 流平时间轴交互拖动耗时 **`<= 4 ms`**，零后端服务器与外部 CDN 依赖。
+界面采用**一屏零滚动三支柱因果工作室**（`100dvh` 锁屏排版，已于 `1440×900` 与 `1280×800` 实机验证零滚动），顶部常驻可点击的**`上游参数继承链条`**串联 **`1 出墨与着陆` → `2 打印方案` → `3 铺展与流平`**，配以一键 **`总览`**、全局工程**步长微调器**（`[-]`/`[+]` + 快捷档位胶囊）及默认收起的五组折叠 **`工程辅控抽屉`**，将每阶段主控件收敛至 **4–5 项**；底层在浏览器内存中完整执行**七域正交有向无环图（DAG）+ 二维反射谱 Orchard 薄膜流平求解器**（`src/contracts/` + `src/domains/{substrate, planner, printhead, stage, trigger, ballistics, leveling, metrology}`），单次全链路耦合求解与 `128 × 128` 谱构建耗时 **`<= 15 ms`**，`0 ms – 600 s` 对数流平时间轴交互拖动耗时 **`<= 4 ms`**，零后端服务器与外部 CDN 依赖。
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/screenshots/stage1_jetting_flight.png" alt="阶段 1：五段波形与工作距飞行着陆"><br><sub><b>01 · 五段完整波形与工作距 H₀ 气动着陆</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/stage2_swath_plan.png" alt="阶段 2：极简四要素多趟与六方打印方案"><br><sub><b>02 · 图案（矩形/六方/BMP）· 趟数 · 双排 · ABC</b></sub></td>
+    <td align="center" width="33%"><img src="docs/screenshots/stage3_thin_film_leveling.png" alt="阶段 3：2D/1D/Web3D 对数时间轴薄膜流平"><br><sub><b>03 · 2D 膜厚 · 1D 剖面 · 对数流平时间轴</b></sub></td>
+  </tr>
+</table>
 
 面向喷墨自适应平坦化（IAP）、紫外纳米压印（UV-NIL）、OLED/量子点显示喷印与功能电子增材制造，`OpenJetTwin` 实时定量回答四大核心工程问题：
 
@@ -35,13 +43,13 @@
 
 ### 三支柱因果工作室与工程辅控抽屉
 
-- **01 · 出墨工作室（[`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx)）** — 左侧 **6 项核心控制**（驱动电压 $V$、主脉宽 $t_p$ + 一键锁定 $t_{\text{ac}}$、灰阶连打脉冲数 `1..6 dpd`、子脉冲间隔 $\Delta t_{\text{sub}}$、标称黏度 $\mu$ + `ΔT → μ_eff` 自热徽标、表面张力 $\gamma$）及流道/负压快捷跳转。右侧配备联动 `0–99 µs` 游标的 `V(t)/p(t)` 双轨示波器、求解器驱动的弯月面拉丝/夹断/合滴频闪仪（支持 `Play/Pause` 与 `0.3×/1.0×` 慢放）、Derby `(Re, We, Z)` 适印窗口与 `1..6 dpd` 体积速度阶梯。
-- **02 · 逐趟打印方案工作室（[`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx)）** — 左侧 **6 项核心控制**（内嵌图案来源选择器：合成深浅槽功能场、3 组内置标准 `.bmp` 模板、本地 `.BMP` 拖拽上传及反相/铺满vs`1:1`/90°转置；打印路径策略；`1/2/4 bpp` 位深；多排交错 vs `rows×` 单排共线编译；准周期去莫尔条纹；边缘保护带锁边）。主区提供交互式**逐趟打印路径动态回放器**（`全部趟次` / `P1..PN`、`逐趟扫掠`、底图/保护带/箭头图层开关）、原始灰度 vs 量化 `0..N dpd` 预览直方图及无偏三策略实时对比表。
-- **03 · 落点·铺展·流平实验室（[`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx)）** — 左侧 **6 项核心控制**（桥接滑台速度 $V_{\text{scan}}$、工作距 $H_0$、基底表面预设、平衡接触角 $\theta_c$、非挥发固含量 $\phi_{\text{solid}}$、`0–2000 ms` 流平演化时间轴 + `Play/Pause` + `固干` 切换 + `0.5 / 0.8 / 1.6 mm` 微距视野 + 可选`咖啡环边缘溶质富集`）。主视口支持**三大互补观察透镜**：
-  1. **`2D 膜厚与流平剖面`（默认）**：色盲友好的 Teal–Amber–Ivory `128 × 128` 液膜厚度场 $h(x,y,t)$（带可拖拽 X/Y 剖线准星与实时探针），底部同步渲染 1D 截面轮廓 `h_0(x) / h(x,t) / h_dry(x)` 与撞击动力学徽标（`We_imp`, `β_max`, `K_imp`, `并合率 %`）。
+- **01 · 出墨与气动着陆工作室（[`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx)）** — 左侧 **5 项工程步长控制**（驱动电压 $V$ ±0.5 V、主脉宽 $t_p$ ±10 ns + `t_ac` 共振锁、灰阶连打 `1..6 dpd`、工作距高度 $H_0$ `0.5–2.5 mm`、扫描速度 $V_{\text{scan}}$ `60–240 mm/s`）+ 紧凑 `μ / γ` 微调与流道快捷入口。主区一屏呈现**完整五段式压电波形**（`1 吸墨 → 2 驻留 → 3 推墨 → 4 尾刹 → 5 余振`）与声腔压力 `p(t)` 双轨示波器、联动 `0–99 µs` 弯月面断裂频闪仪、**实时工作距 $H_0$ 气动飞行与偏置着陆画布**（[`flightTrajectoryRenderer.ts`](src/components/viewports/flightTrajectoryRenderer.ts)，直观展示库埃特剪切气流、主/卫星滴弯曲弹道与着陆偏移 $\Delta x$）以及 Derby `(Re, We, Z)` 适印窗口。
+- **02 · 极简四要素打印方案工作室（[`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx)）** — 剥离专用模板锁边冗余，纯聚焦 **4 项通用排程核心**：① **图案**（矩形均匀阵、六方密排 Hex、3 组内置 `.bmp` 模板及拖拽上传 `.BMP`）、② **打印趟数与点距**（`1P / 2P / 4P / 6P` 离散档位 + 可选目标点距 $a$）、③ **单排共线 / 两排交错**、④ **ABC 三相口**（三相时分补偿、同排相位隔离与 `A/B/C` 相位着色）。右侧并排呈现逐趟扫掠播放器与继承自阶段 1 的实时配方评估卡（`V_drop`、点距 $a$、趟间延迟 $\Delta t_{\text{pass}}$、预测湿膜 $h_{\text{wet}}$、`2R vs a` 并合预判与 `.bmp` 直方图）。
+- **03 · 铺展、并合与薄膜流平实验室（[`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx)）** — 左侧 **4 项工程步长控制**（基底表面预设、平衡接触角 $\theta_c$ `0.5°–32°`、非挥发固含量 $\phi_{\text{solid}}$ `40%–100%`、**对数里程碑流平时间轴** `0ms / 10ms / 100ms / 1s / 10s / 100s / 600s / 固干` + `Play/Pause` + `0.5 / 0.8 / 1.6 mm` 微距视野 + 可选`咖啡环`与`多趟趟间钉扎 Wet-on-Pinned`）。主视口采用**一屏 12 列并排结构**，支持三大观察透镜：
+  1. **`2D 膜厚与流平剖面`（默认）**：左侧 7 列呈色盲友好的 Teal–Amber–Ivory `128 × 128` 液膜厚度场 $h(x,y,t)$（带可拖拽 X/Y 剖线准星），右侧 5 列上下并排 1D 截面轮廓 `h_0(x) / h(x,t) / h_dry(x)`、2×3 计量卡片（`2R vs a`、`并合率`、`Ra`、`PV`、`流平率`、`Orchard τ / 干膜 h_dry`）及撞击铺展/趟间钉扎诊断。
   2. **`落点微距 6× Loupe`（[`Viewport3DotMatrix.tsx`](src/components/Viewport3DotMatrix.tsx)）**：亚微米级着陆点阵显微镜，支持 $V_x(x)$ 助跑速度条、`6×` 双排/三相微距卡尺（含干膜内环虚线与 `BMP底图` 叠加）、单滴悬停探针与莫尔密度热图。
-  3. **`Web3D 连续液膜与喷印仿真`**：双尺度 Web3D 切换器——默认打开**`微观连续液膜 (0.50 / 0.80 / 1.60 mm)`**（[`web3dMicroFilmFactory.ts`](src/components/viewports/web3dMicroFilmFactory.ts)），实时变形渲染 `128 × 128` 光滑连续液面，支持 `等轴测 / 截面侧视 / 正交俯视` 与 PNG 导出；一键切换至**`整机晶圆台架 (10 mm)`**（[`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)），呈现真实物理 `rows` 排距喷头滑台、助跑门控丝带、三维液滴雨、晶圆弓曲、ROI 微距框及按 $\theta_c$ 缩放的球冠落点。
-- **全链路三支柱总览（[`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx)）** — 一键切换的三列因果摘要卡片（`01 出墨` → `02 打印方案` → `03 落点·铺展·流平`），内置实时微型缩略画布与 `ROM_ANALYTICAL_SI` 耗时徽标，支持点击深入任一环节。
+  3. **`Web3D 连续液膜与喷印仿真`**：双尺度 Web3D 切换器——默认**`微观连续液膜 (0.50 / 0.80 / 1.60 mm)`**（[`web3dMicroFilmFactory.ts`](src/components/viewports/web3dMicroFilmFactory.ts)），实时变形渲染 `128 × 128` 连续液面；一键切换至**`整机晶圆台架 (10 mm)`**（[`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)），呈现多排真实孔轨（`rows >= 1`）、全排均衡液滴雨、晶圆弓曲、ROI 微距框及按 $\theta_c$ 缩放的球冠落点。
+- **常驻上游因果继承条（[`UpstreamContextBar.tsx`](src/components/stages/UpstreamContextBar.tsx)）与全链路总览（[`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx)）** — 顶栏下方 `28 px` 因果链实时透传阶段 1→2→3 核心指标，点击胶囊一键跳转；`总览` 视图一屏呈现三列摘要卡片与实时缩略画布。
 - **五组折叠工程辅控抽屉（[`EngineeringDrawer.tsx`](src/components/drawer/EngineeringDrawer.tsx)）与共聚焦反演窗（[`ConfocalMetrologyModal.tsx`](src/components/ConfocalMetrologyModal.tsx)）** — 默认收起的 `420 px` 侧滑抽屉，聚合`1. 机台运动学与助跑斜坡`（含 `V_x(x)` 曲线）、`2. 流道水力学与热耦合`（含 1D 泊松压降槽）、`3. 编码器/偏航与多排硬件对齐`、`4. 真实点阵逆向标定与共聚焦`（含 `identifiability` 可辨识度状态及一键闭环配平）、`5. 开源合规与 Schema JSON 导入导出`。
 
 ---
@@ -133,11 +141,11 @@ OpenJetTwin/
 │   │   ├── leveling/                         # 纯 TS 基-2 二维 DCT-II、Mundo/Pasandideh-Fard 撞击与 Orchard 流平求解器
 │   │   └── metrology/                        # 非重言点阵残差统计反演 (可辨识度诊断) 与共聚焦逆向处方单
 │   ├── components/
-│   │   ├── HeaderBar.tsx                     # 顶栏因果阶段导航、预设选择器、工程抽屉入口、昼夜与中英切换
-│   │   ├── stages/                           # Stage1Jetting, Stage2Plan, Stage3Leveling 与 PipelineOverview
-│   │   ├── drawer/EngineeringDrawer.tsx      # 默认收起的五组折叠工程辅控与合规抽屉
-│   │   ├── dock/SliderRow.tsx                # 通用 SI 参数滑块控件
-│   │   ├── viewports/                        # 2D Canvas 渲染器 (示波器/扫掠/膜厚/6x卡尺) 与双尺度 Web3D 工厂
+│   │   ├── HeaderBar.tsx                     # 44 px 因果阶段导航、预设选择器、工程抽屉入口、昼夜与中英切换
+│   │   ├── stages/                           # UpstreamContextBar, Stage1Jetting, Stage2Plan, Stage3Leveling, PipelineOverview 与对数时间轴辅助
+│   │   ├── drawer/                           # EngineeringDrawer (五组折叠辅控抽屉) 与 drawerHelpers
+│   │   ├── dock/                             # StepperControl 工程步长微调器、stepperHelpers 与 SliderRow
+│   │   ├── viewports/                        # 2D Canvas (五段波形/工作距飞行/扫掠/膜厚/6x卡尺) 与双尺度 Web3D 工厂
 │   │   ├── Viewport2Web3D.tsx                # 整机晶圆台架 (10 mm) Three.js InstancedMesh 视窗
 │   │   ├── Viewport3DotMatrix.tsx            # 落点微距 6x 卡尺、助跑速度条与莫尔密度视窗
 │   │   └── ConfocalMetrologyModal.tsx        # 共聚焦显微镜实测三轴正交调机处方单弹窗
@@ -186,7 +194,7 @@ npm run dev
 @software{openjettwin2026,
   author       = {{OpenJetTwin Contributors}},
   title        = {{OpenJetTwin: Clean-Room Three-Pillar Multi-Scale Web3D Digital Twin for Industrial Piezoelectric Inkjet Printheads}},
-  version      = {0.3.0},
+  version      = {0.4.0},
   year         = {2026},
   publisher    = {GitHub},
   url          = {https://github.com/ClimbHillTmr/OpenJetTwin}

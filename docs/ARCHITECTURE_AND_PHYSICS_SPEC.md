@@ -1,6 +1,6 @@
 # OpenJetTwin 七域正交架构、二维弹道与反射谱 Orchard 薄膜流平物理规范
 
-> **定位**：本文件为 `OpenJetTwin` 的唯一数学物理与软件架构真源（Single Source of Truth）。所有方程均采用显式国际单位制（SI 及微流体工程导出单位：`µs`、`ns`、`µm`、`mm`、`deg`、`arcsec`、`pL`、`m/s`、`mbar`、`mPa·s`、`mN/m`、`nm`），确保纯浏览器内存单次七域全耦合求解与 `128 × 128` 谱场构建耗时 **`<= 15 ms`**，`0–2000 ms` 薄膜流平交互拖动耗时 **`<= 4 ms`**（支撑 `60 FPS` Web3D 与实时交互）。
+> **定位**：本文件为 `OpenJetTwin` (`v0.4.0`) 的唯一数学物理与软件架构真源（Single Source of Truth）。所有方程均采用显式国际单位制（SI 及微流体工程导出单位：`µs`、`ns`、`µm`、`mm`、`deg`、`arcsec`、`pL`、`m/s`、`mbar`、`mPa·s`、`mN/m`、`nm`），确保纯浏览器内存单次七域全耦合求解与 `128 × 128` 谱场构建耗时 **`<= 15 ms`**，`0 ms – 600 s` 对数时间轴薄膜流平交互拖动耗时 **`<= 4 ms`**（支撑 `60 FPS` Web3D 与一屏零滚动实时交互）。
 
 ---
 
@@ -81,6 +81,12 @@ $$V_x(x) = \min\!\Bigl(V_{\text{scan}},\ \sqrt{2 a_{\text{stage}}\max(0, X_{\tex
    严格基于喷孔直径 $D_{\text{noz}} = 2R_{\text{noz}}$ 计算 $\mathrm{Oh} = \mu_{\text{eff}} / \sqrt{\rho\gamma D_{\text{noz}}}$、$Z = 1/\mathrm{Oh}$、$\mathrm{We} = \rho v_0^2 D_{\text{noz}}/\gamma$、$\mathrm{Re} = \rho v_0 D_{\text{noz}}/\mu_{\text{eff}}$，并由 `computeDerbyMaxWeber(Z)` 统一提供给求解器与 Derby 相图画布：
    $$\mathrm{We}_{\text{Derby}}(Z) = 0.52 \cdot \max\!\left(4.5,\ 22\,Z^{-0.32}\right)^2$$
    当 $\mathrm{We} > \mathrm{We}_{\text{Derby}}(Z)$ 或液丝长径比超过 $\Lambda_{\text{crit}}$ 时发生尾随卫星滴断裂（卫星占比 `satShare` 动态取自 `scale1.dpdLadder`，速度 $v_{\text{sat}} = 0.55\,v_0$）；近阈值过驱动区产生的 `thresholdJitterCvPct` 通过确定性哈希逐滴注入着陆体积抖动。
+4. **五段式完整声腔驱动波形与工作距飞行轨迹采样（`v0.4.0` 新增）**：
+   - [`cavityAcoustics.ts`](../src/domains/printhead/cavityAcoustics.ts) 输出完整单周期五段压电驱动波形（`Pre-Pull 吸墨负压 → Dwell 驻留 → Push 正推挤出 → Tail Brake 尾刹断颈 → Ringdown 腔压余振`）及相边界 `waveformPhases`；
+   - [`dropletFlightPhysics.ts`](../src/domains/ballistics/dropletFlightPhysics.ts) 导出 `sampleDropletFlightTrajectory`，与 `integrateDropletBallistics` 共享同一 RK2 耦合气阻内核，在 Stage 1 内实时绘制不同工作距 $H_0$ 下的主滴与卫星滴完整弯曲弹道。
+5. **六方密排多趟与多趟趟间钉扎耦合（`v0.4.0` 新增）**：
+   - [`swathPlanner.ts`](../src/domains/planner/swathPlanner.ts) 原生支持 `latticeMode: 'rect' | 'hex'`、离散趟数覆写 `passCountOverride ∈ {1, 2, 4, 6}` 与目标点距 `targetMeanPitchUm`；
+   - [`thinFilmLevelingSolver.ts`](../src/domains/leveling/thinFilmLevelingSolver.ts) 将流平评估扩展至 `600 s` 对数时间轴，并在挥发多趟工况下计算趟间钉扎锁定率 `interPassPinningLockRatio`（Wet-on-Pinned 有效毛细迁移率衰减）。
 
 ---
 
