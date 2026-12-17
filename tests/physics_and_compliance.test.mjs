@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import {
   computeSphericalCapFootprintUm,
   integrateDropletBallistics,
+  sampleDropletFlightTrajectory,
 } from '../src/domains/ballistics/index.ts';
 import {
   buildJettingJobExport,
@@ -727,6 +728,45 @@ test('Pillar 3 (Satellite Physics): satellite volume uses ladderEntry.satShare a
       `Expected zero hardcoded Y jump when wallDeflectionDeg === 0, got ${(sat.yMm - main.yMm) * 1000} um`
     );
   }
+});
+
+test('Phase 3A (Hexagonal Lattice, Pass Override, Pitch Override & Flight Sampler Parity)', () => {
+  const hexSnap = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    latticeMode: 'hex',
+    passCountOverride: 4,
+    targetMeanPitchUm: 80,
+    waferBowUm: 0,
+    headYawDeg: 0,
+  });
+
+  assert.equal(hexSnap.swathPlan.latticeMode, 'hex');
+  assert.equal(hexSnap.swathPlan.passCount, 4);
+  assert.equal(hexSnap.scale4.passCount, 4);
+  assert.ok(Math.abs(hexSnap.swathPlan.colSpacingMm - 0.08) < 1e-9);
+  assert.ok(
+    Math.abs((hexSnap.swathPlan.rowPitchMm ?? 0) - (Math.sqrt(3) / 2) * 0.08) < 1e-9
+  );
+  assert.ok(Math.abs(hexSnap.swathPlan.nominalDropSpacingUm - 80) < 1e-6);
+
+  const expectedDelayS = hexSnap.scale4.fieldCycleTimeS / 4;
+  assert.ok(Math.abs(hexSnap.scale4.interPassDelayS - expectedDelayS) < 1e-9);
+
+  // Verify odd-row hexagonal half-pitch X stagger in nominal lattice coordinates
+  const xEven = hexSnap.swathPlan.resolveNominalXMm(5, 0, 0);
+  const xOdd = hexSnap.swathPlan.resolveNominalXMm(5, 0, 1);
+  assert.ok(Math.abs((xOdd - xEven) * 1000 - 40.0) < 1e-6);
+  const y0 = hexSnap.swathPlan.resolveNominalYMm(0, 0);
+  const y1 = hexSnap.swathPlan.resolveNominalYMm(1, 0);
+  assert.ok(Math.abs((y1 - y0) * 1000 - (Math.sqrt(3) / 2) * 80) < 1e-6);
+
+  // Verify trajectory sampler endpoint parity against integrateDropletBallistics (< 0.1 um)
+  const ref = integrateDropletBallistics(2.5, 5.8, 2.0, 140, 1040);
+  const prof = sampleDropletFlightTrajectory(2.5, 5.8, 2.0, 140, 1040, 0.4, 3.19);
+  const last = prof.mainPath[prof.mainPath.length - 1];
+  assert.ok(Math.abs(last.xLagUm - ref.netAeroLagUm) < 0.1);
+  assert.ok(Math.abs(last.xAirUm - ref.couetteEntrainmentUm) < 0.1);
+  assert.ok(prof.satelliteLagDeltaUm > 50);
 });
 
 console.log(`✅ All ${passed} seven-domain orthogonal architecture & compliance tests PASSED!`);

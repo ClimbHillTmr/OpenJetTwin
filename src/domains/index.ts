@@ -22,6 +22,7 @@ import {
   computeSphericalCapFootprintUm,
   integrateDropletBallistics,
   mergeOverdriveSplashClusters,
+  sampleDropletFlightTrajectory,
   solveBallisticsWithDomains,
 } from './ballistics/index.ts';
 import {
@@ -138,6 +139,7 @@ export {
   resolveEffectiveBmpPolarity,
   resolveEncoderAndTdmTiming,
   resolvePaletteDpd,
+  sampleDropletFlightTrajectory,
   solveBallisticsWithDomains,
   solveConfocalInversion,
   solveEncoderTriggerSync,
@@ -276,7 +278,13 @@ export function solveCoupledTwin(
     controls,
     substrate,
     scale1,
-    controls.levelingPatchSizeMm
+    controls.levelingPatchSizeMm,
+    {
+      passCount: swathPlan.passCount,
+      interPassDelayMs: scale4.interPassDelayS * 1000,
+      nominalDropSpacingUm: swathPlan.nominalDropSpacingUm,
+      meanWetDiameterUm: 2 * scale4.wetFootprintRadiusUm,
+    }
   );
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();

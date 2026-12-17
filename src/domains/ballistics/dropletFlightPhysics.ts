@@ -22,32 +22,60 @@ export interface DropletBallisticsSample {
 
 export type DropletFlightResult = DropletBallisticsSample;
 
-/**
- * Coupled 2D/3D Schiller-Naumann aerodynamic drag integrator in the physical
- * moving-substrate / stationary-head reference frame:
- * - Droplet launches at nozzle exit z = H with vx(0) = 0, vy(0) = v0*sin(alpha), vz(0) = -v0*cos(alpha).
- * - Substrate moves at +V_scan; Couette air flow profile is u_air(z) = V_scan * (1 - z / H).
- * - Relative velocity (vx - u_air(z), vy, vz) drives C_D(Re) uniformly across (ax, ay, az).
- */
-export function integrateDropletBallistics(
+export interface FlightTrajectoryPoint {
+  tUs: number;
+  zMm: number;
+  xLagUm: number;
+  xAirUm: number;
+  vzMS: number;
+}
+
+export interface FlightTrajectoryProfile {
+  standoffMm: number;
+  scanSpeedMmS: number;
+  mainSample: DropletBallisticsSample;
+  mainPath: FlightTrajectoryPoint[];
+  satellitePath: FlightTrajectoryPoint[];
+  satelliteLagDeltaUm: number;
+}
+
+const ZERO_BALLISTICS_SAMPLE: DropletBallisticsSample = {
+  diameterUm: 0,
+  flightTimeUs: 0,
+  impactVelMS: 0,
+  impactVelocityMS: 0,
+  couetteEntrainmentUm: 0,
+  netAeroLagUm: 0,
+  couetteDriftUm: 0,
+  lateralYShiftUm: 0,
+};
+
+function downsampleTrajectoryPath(
+  rawPath: FlightTrajectoryPoint[],
+  maxSamples: number
+): FlightTrajectoryPoint[] {
+  if (rawPath.length <= maxSamples) return rawPath;
+  const targetCount = Math.max(2, Math.round(maxSamples));
+  const lastIdx = rawPath.length - 1;
+  const sampled: FlightTrajectoryPoint[] = new Array(targetCount);
+  for (let i = 0; i < targetCount; i += 1) {
+    const idx = i === targetCount - 1 ? lastIdx : Math.round((i / (targetCount - 1)) * lastIdx);
+    sampled[i] = rawPath[idx];
+  }
+  return sampled;
+}
+
+function runDropletBallisticsRk2(
   volumePl: number,
   initVelMS: number,
   standoffMm: number,
   scanSpeedMmS: number,
   fluidDensityKgM3: number,
-  lateralAngleDeg = 0
-): DropletBallisticsSample {
+  lateralAngleDeg: number,
+  recordPath: boolean
+): { sample: DropletBallisticsSample; rawPath: FlightTrajectoryPoint[] } {
   if (volumePl <= 1e-4 || initVelMS <= 0.1) {
-    return {
-      diameterUm: 0,
-      flightTimeUs: 0,
-      impactVelMS: 0,
-      impactVelocityMS: 0,
-      couetteEntrainmentUm: 0,
-      netAeroLagUm: 0,
-      couetteDriftUm: 0,
-      lateralYShiftUm: 0,
-    };
+    return { sample: ZERO_BALLISTICS_SAMPLE, rawPath: [] };
   }
 
   const volM3 = volumePl * 1e-15;
@@ -55,7 +83,8 @@ export function integrateDropletBallistics(
   const diameterUm = diameterM * 1e6;
   const massKg = fluidDensityKgM3 * volM3;
   const areaM2 = 0.25 * Math.PI * diameterM * diameterM;
-  const gapM = clamp(standoffMm, 0.2, 4.0) * 1e-3;
+  const clampedStandoffMm = clamp(standoffMm, 0.2, 4.0);
+  const gapM = clampedStandoffMm * 1e-3;
   const vScanMS = Math.max(0, scanSpeedMmS) * 1e-3;
 
   const lateralRad = (lateralAngleDeg * Math.PI) / 180;
@@ -71,6 +100,18 @@ export function integrateDropletBallistics(
   const maxSteps = 4000;
   const reCoeff = (AIR_DENSITY_KG_M3 * diameterM) / AIR_VISCOSITY_PA_S;
   const dragPrefactor = (0.5 * AIR_DENSITY_KG_M3 * areaM2) / massKg;
+
+  const rawPath: FlightTrajectoryPoint[] = recordPath
+    ? [
+        {
+          tUs: 0,
+          zMm: clampedStandoffMm,
+          xLagUm: 0,
+          xAirUm: 0,
+          vzMS: -vz,
+        },
+      ]
+    : [];
 
   const evalAccel = (
     zPos: number,
@@ -125,6 +166,17 @@ export function integrateDropletBallistics(
       vz = subVzEnd;
       tS += subDt;
       z = 0;
+      if (recordPath) {
+        const tUs = tS * 1e6;
+        const xAirUm = xAirM * 1e6;
+        rawPath.push({
+          tUs,
+          zMm: 0,
+          xLagUm: Math.max(0, scanSpeedMmS * tUs * 1e-3 - xAirUm),
+          xAirUm,
+          vzMS: -vz,
+        });
+      }
       break;
     }
 
@@ -137,6 +189,18 @@ export function integrateDropletBallistics(
     vz = nextVz;
     z = nextZ;
     tS += dt;
+
+    if (recordPath) {
+      const tUs = tS * 1e6;
+      const xAirUm = xAirM * 1e6;
+      rawPath.push({
+        tUs,
+        zMm: z * 1e3,
+        xLagUm: Math.max(0, scanSpeedMmS * tUs * 1e-3 - xAirUm),
+        xAirUm,
+        vzMS: -vz,
+      });
+    }
   }
 
   const flightTimeUs = tS * 1e6;
@@ -146,14 +210,102 @@ export function integrateDropletBallistics(
   const lateralYShiftUm = yM * 1e6;
 
   return {
-    diameterUm,
-    flightTimeUs,
-    impactVelMS,
-    impactVelocityMS: impactVelMS,
-    couetteEntrainmentUm,
-    netAeroLagUm,
-    couetteDriftUm: couetteEntrainmentUm,
-    lateralYShiftUm,
+    sample: {
+      diameterUm,
+      flightTimeUs,
+      impactVelMS,
+      impactVelocityMS: impactVelMS,
+      couetteEntrainmentUm,
+      netAeroLagUm,
+      couetteDriftUm: couetteEntrainmentUm,
+      lateralYShiftUm,
+    },
+    rawPath,
+  };
+}
+
+/**
+ * Coupled 2D/3D Schiller-Naumann aerodynamic drag integrator in the physical
+ * moving-substrate / stationary-head reference frame:
+ * - Droplet launches at nozzle exit z = H with vx(0) = 0, vy(0) = v0*sin(alpha), vz(0) = -v0*cos(alpha).
+ * - Substrate moves at +V_scan; Couette air flow profile is u_air(z) = V_scan * (1 - z / H).
+ * - Relative velocity (vx - u_air(z), vy, vz) drives C_D(Re) uniformly across (ax, ay, az).
+ */
+export function integrateDropletBallistics(
+  volumePl: number,
+  initVelMS: number,
+  standoffMm: number,
+  scanSpeedMmS: number,
+  fluidDensityKgM3: number,
+  lateralAngleDeg = 0
+): DropletBallisticsSample {
+  return runDropletBallisticsRk2(
+    volumePl,
+    initVelMS,
+    standoffMm,
+    scanSpeedMmS,
+    fluidDensityKgM3,
+    lateralAngleDeg,
+    false
+  ).sample;
+}
+
+/**
+ * Samples full 2D RK2 Heun standoff flight trajectories for main droplet and optional satellite
+ * using the exact same Schiller-Naumann + Couette equations as `integrateDropletBallistics`.
+ */
+export function sampleDropletFlightTrajectory(
+  mainVolPl: number,
+  mainVelMS: number,
+  standoffMm: number,
+  scanSpeedMmS: number,
+  fluidDensityKgM3: number,
+  satelliteVolPl?: number,
+  satelliteVelMS?: number,
+  maxSamples = 64
+): FlightTrajectoryProfile {
+  const clampedStandoffMm = clamp(standoffMm, 0.2, 4.0);
+  const safeScanSpeedMmS = Math.max(0, scanSpeedMmS);
+  const mainRun = runDropletBallisticsRk2(
+    mainVolPl,
+    mainVelMS,
+    clampedStandoffMm,
+    safeScanSpeedMmS,
+    fluidDensityKgM3,
+    0,
+    true
+  );
+  const mainPath = downsampleTrajectoryPath(mainRun.rawPath, maxSamples);
+
+  let satellitePath: FlightTrajectoryPoint[] = [];
+  let satelliteLagDeltaUm = 0;
+  if (
+    mainPath.length > 0 &&
+    satelliteVolPl !== undefined &&
+    satelliteVolPl > 1e-4 &&
+    satelliteVelMS !== undefined &&
+    satelliteVelMS > 0.1
+  ) {
+    const satRun = runDropletBallisticsRk2(
+      satelliteVolPl,
+      satelliteVelMS,
+      clampedStandoffMm,
+      safeScanSpeedMmS,
+      fluidDensityKgM3,
+      0,
+      true
+    );
+    satellitePath = downsampleTrajectoryPath(satRun.rawPath, maxSamples);
+    satelliteLagDeltaUm = satRun.sample.netAeroLagUm - mainRun.sample.netAeroLagUm;
+  }
+
+  return {
+    standoffMm: clampedStandoffMm,
+    scanSpeedMmS: safeScanSpeedMmS,
+    mainSample: mainRun.sample,
+    mainPath,
+    satellitePath,
+    satelliteLagDeltaUm,
   };
 }
 

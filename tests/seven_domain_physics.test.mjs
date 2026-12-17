@@ -5,6 +5,7 @@ import {
   computeDerbyMaxWeber,
   evaluateSubstrateDropletWetting,
   getSubstratePresetById,
+  sampleDropletFlightTrajectory,
   solveCoupledTwin,
   solveEncoderTriggerSync,
   solveScale1Acoustics,
@@ -451,4 +452,76 @@ test('Pillar 1 (Derby SSOT & Phase-Aware Crosstalk): computeDerbyMaxWeber matche
     })
   );
   assert.ok(snapUniso.scale2.crosstalkViolationCount > 0);
+});
+
+test('Phase 3A (5-Phase Piezo Waveform): prePull < 0, dwell, multi-dpd push > 0, brake < 0, coupled cavity pressure & ringdown decay', () => {
+  for (const dpd of [1, 3, 6]) {
+    const c = buildControls(generic400Preset, { dpd });
+    const s1 = solveScale1Acoustics(generic400Preset, c);
+    const ph = s1.waveformPhases;
+    const trace = s1.waveformTrace;
+
+    assert.ok(ph.prePullStartUs > 0);
+    assert.ok(ph.prePullEndUs > ph.prePullStartUs);
+    assert.ok(ph.dwellEndUs > ph.prePullEndUs);
+    assert.ok(ph.pushEndUs > ph.dwellEndUs);
+    assert.ok(ph.brakeEndUs > ph.pushEndUs);
+    assert.ok(ph.cycleEndUs > ph.brakeEndUs);
+    assert.ok(ph.cycleEndUs >= 14.0 && ph.cycleEndUs <= 22.0, `Expected cycleEndUs in [14, 22], got ${ph.cycleEndUs}`);
+    assert.ok(trace.length >= 140 && trace.length <= 200, `Expected ~160 samples, got ${trace.length}`);
+
+    for (let i = 1; i < trace.length; i += 1) {
+      assert.ok(trace[i].tUs > trace[i - 1].tUs, 'waveformTrace timestamps must be strictly increasing');
+    }
+
+    const inRange = (lo, hi) => trace.filter((pt) => pt.tUs >= lo && pt.tUs <= hi);
+    const prePullPts = inRange(ph.prePullStartUs, ph.prePullEndUs);
+    const dwellPts = inRange(ph.prePullEndUs, ph.dwellEndUs);
+    const pushPts = inRange(ph.dwellEndUs, ph.pushEndUs);
+    const brakePts = inRange(ph.pushEndUs, ph.brakeEndUs);
+    const ringPts = inRange(ph.brakeEndUs, ph.cycleEndUs);
+
+    assert.ok(Math.min(...prePullPts.map((p) => p.voltageV)) <= -0.4 * s1.effectiveDriveVoltageV);
+    assert.ok(Math.min(...prePullPts.map((p) => p.cavityPressureKpa)) < -5);
+    assert.ok(dwellPts.some((p) => Math.abs(p.voltageV) < 0.5));
+    assert.ok(Math.max(...pushPts.map((p) => p.voltageV)) >= s1.effectiveDriveVoltageV * 0.98);
+    assert.ok(Math.max(...pushPts.map((p) => p.cavityPressureKpa)) > 20);
+    assert.ok(Math.min(...brakePts.map((p) => p.voltageV)) <= -0.18 * s1.effectiveDriveVoltageV);
+    assert.ok(Math.min(...brakePts.map((p) => p.cavityPressureKpa)) < -20);
+
+    const earlyRingPeak = Math.max(...ringPts.slice(0, 12).map((p) => Math.abs(p.cavityPressureKpa)));
+    const tailPressure = Math.abs(trace[trace.length - 1].cavityPressureKpa - c.meniscusPressureMbar * 0.1);
+    assert.ok(tailPressure < earlyRingPeak * 0.15, `Ringdown must decay cleanly (${tailPressure} vs ${earlyRingPeak})`);
+    assert.equal(trace[trace.length - 1].voltageV, 0);
+  }
+
+  // Active tail braking deepens brake voltage and negative suction spike
+  const unbraked = buildShearReferencePreset({ acoustics: { tail_braking_factor: 0 } });
+  const braked = buildShearReferencePreset({ acoustics: { tail_braking_factor: 0.9 } });
+  const s1Un = solveScale1Acoustics(unbraked, buildControls(unbraked));
+  const s1Br = solveScale1Acoustics(braked, buildControls(braked));
+  const minBrakeVUn = Math.min(...s1Un.waveformTrace.filter((p) => p.tUs >= s1Un.waveformPhases.pushEndUs && p.tUs <= s1Un.waveformPhases.brakeEndUs).map((p) => p.voltageV));
+  const minBrakeVBr = Math.min(...s1Br.waveformTrace.filter((p) => p.tUs >= s1Br.waveformPhases.pushEndUs && p.tUs <= s1Br.waveformPhases.brakeEndUs).map((p) => p.voltageV));
+  assert.ok(minBrakeVBr < minBrakeVUn - 4.0);
+});
+
+test('Phase 3A (2D Flight Trajectory Sampler): matches integrateDropletBallistics (<0.1 um) & resolves standoff 0.5->2.5 mm physics', () => {
+  const trajLow = sampleDropletFlightTrajectory(2.5, 5.8, 0.5, 120, 1040, 0.45, 3.2);
+  const trajHigh = sampleDropletFlightTrajectory(2.5, 5.8, 2.5, 120, 1040, 0.45, 3.2);
+
+  assert.ok(trajHigh.mainPath.length >= 10 && trajHigh.mainPath.length <= 64);
+  assert.equal(trajHigh.mainPath[0].tUs, 0);
+  assert.equal(trajHigh.mainPath[0].zMm, 2.5);
+  assert.equal(trajHigh.mainPath[0].xLagUm, 0);
+  assert.equal(trajHigh.mainPath[trajHigh.mainPath.length - 1].zMm, 0);
+
+  const endPt = trajHigh.mainPath[trajHigh.mainPath.length - 1];
+  assert.ok(Math.abs(endPt.xLagUm - trajHigh.mainSample.netAeroLagUm) < 0.1);
+  assert.ok(Math.abs(endPt.xAirUm - trajHigh.mainSample.couetteEntrainmentUm) < 0.1);
+  assert.ok(Math.abs(endPt.tUs - trajHigh.mainSample.flightTimeUs) < 0.1);
+
+  assert.ok(trajHigh.mainSample.flightTimeUs > trajLow.mainSample.flightTimeUs * 4.0);
+  assert.ok(trajHigh.mainSample.netAeroLagUm > trajLow.mainSample.netAeroLagUm * 5.0);
+  assert.ok(endPt.vzMS < trajLow.mainPath[trajLow.mainPath.length - 1].vzMS);
+  assert.ok(trajHigh.satelliteLagDeltaUm > trajLow.satelliteLagDeltaUm * 4.0);
 });

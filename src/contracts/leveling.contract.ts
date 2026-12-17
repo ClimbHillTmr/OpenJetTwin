@@ -50,6 +50,14 @@ export interface LevelingSpectralField {
   characteristicLevelingTimeMs: number;
   coalescenceConnectivityPct: number;
   wettedCoveragePct: number;
+  /** Inherited/measured nearest-neighbor center-to-center droplet spacing in ROI [um] */
+  meanPitchUm: number;
+  /** Mean wet droplet diameter 2 * R_wet in ROI [um] for immediate 2R vs a comparison */
+  meanWetDiameterUm: number;
+  /** Single inter-pass traversal + turnaround delay [ms] */
+  interPassDelayMs: number;
+  /** Fraction [0 .. 1] of earlier-pass drops pinned before subsequent passes arrive */
+  interPassPinningLockRatio: number;
   initialPvNm: number;
   depositedVolumeUm3: number;
   /** Precomputed 2D DCT-II cosine spectrum of excess height field d0 = h0 - h_cluster_mean [nm] */

@@ -11,4 +11,5 @@ export {
   buildLevelingSpectralFieldFromHeightMap,
   evaluateLevelingAtTime,
   extractCrossSection,
+  type LevelingBuildContext,
 } from './thinFilmLevelingSolver.ts';

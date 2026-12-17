@@ -147,6 +147,15 @@ export interface Scale1AcousticsResult {
     voltageV: number;
     cavityPressureKpa: number;
   }[];
+  /** Phase timestamps [us] for the 5-segment pull-dwell-push-brake-ringdown firing waveform */
+  waveformPhases: {
+    prePullStartUs: number;
+    prePullEndUs: number;
+    dwellEndUs: number;
+    pushEndUs: number;
+    brakeEndUs: number;
+    cycleEndUs: number;
+  };
 }
 
 export interface NozzleChannelState {

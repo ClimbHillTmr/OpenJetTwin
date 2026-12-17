@@ -376,61 +376,195 @@ export function solveScale1Acoustics(
   };
 
   const waveformTrace: { tUs: number; voltageV: number; cavityPressureKpa: number }[] = [];
-  const tauUs = preset.acoustics.damping_tau_us;
-  const rampUs = Math.min(0.045, pwUs * 0.22);
-  const pulseEndUs = pwUs + 2 * rampUs;
-  const brakeUs =
-    tailBrakingFactor > 0 ? Math.min(0.09, Math.max(0.035, pwUs * 0.34)) : 0;
-  const brakePeakV = -0.35 * tailBrakingFactor * effectiveDriveVoltageV;
-  const totalWindowUs = Math.max(3.6, activeDpd * periodUs + 1.8);
-  const samples = 160;
+  const tauUs = Math.max(0.25, preset.acoustics.damping_tau_us);
+  const rampUs = clamp(Math.min(tAcUs, pwUs) * 0.18, 0.015, 0.045);
 
-  for (let i = 0; i <= samples; i += 1) {
-    const tUs = (i / samples) * totalWindowUs;
-    let voltageV = 0;
-    let cavityPressureKpa = controls.meniscusPressureMbar * 0.1;
+  const prePullStartUs = 0.25;
+  const prePullDurUs = Math.max(0.12, tAcUs);
+  const prePullEndUs = Number((prePullStartUs + prePullDurUs).toFixed(4));
+  const dwellDurUs = clamp(0.45 * tAcUs, 0.09, 0.3);
+  const dwellEndUs = Number((prePullEndUs + dwellDurUs).toFixed(4));
 
-    for (let k = 0; k < activeDpd; k += 1) {
-      const tStart = 0.25 + k * periodUs;
-      const dt = tUs - tStart;
+  const pushSingleUs = pwUs + 2 * rampUs;
+  const effectiveSubPeriodUs = Math.max(periodUs, pushSingleUs + 0.08);
+  const pushEndUs = Number(
+    (dwellEndUs + (activeDpd - 1) * effectiveSubPeriodUs + pushSingleUs).toFixed(4)
+  );
+  const brakeDurUs = clamp(Math.max(0.18, pwUs * 0.65), 0.14, 0.42);
+  const brakeEndUs = Number((pushEndUs + brakeDurUs).toFixed(4));
+  const ringdownSpanUs = clamp(Math.max(12.8, 5.5 * tauUs), 12.8, 17.5);
+  const cycleEndUs = Number(clamp(brakeEndUs + ringdownSpanUs, 14.0, 22.0).toFixed(3));
 
-      if (dt >= 0 && dt <= pulseEndUs) {
-        if (dt < rampUs) {
-          voltageV += effectiveDriveVoltageV * (dt / Math.max(1e-6, rampUs));
-        } else if (dt <= rampUs + pwUs) {
-          voltageV += effectiveDriveVoltageV;
-        } else {
-          voltageV +=
-            effectiveDriveVoltageV *
-            (1 - (dt - rampUs - pwUs) / Math.max(1e-6, rampUs));
-        }
-      } else if (brakeUs > 0 && dt > pulseEndUs && dt <= pulseEndUs + brakeUs) {
-        const brakePhase = (dt - pulseEndUs) / brakeUs;
-        voltageV += brakePeakV * Math.sin(Math.PI * brakePhase);
-      }
+  const waveformPhases = {
+    prePullStartUs,
+    prePullEndUs,
+    dwellEndUs,
+    pushEndUs,
+    brakeEndUs,
+    cycleEndUs,
+  };
 
-      if (dt > 0) {
-        const omega = Math.PI / Math.max(0.05, tAcUs);
-        const pAmp = 14.5 * Math.max(0, effectiveDriveVoltageV - vTh * 0.45) * etaAc;
-        const postPulseDt = Math.max(0, dt - pulseEndUs);
-        const baseTau = Math.max(0.25, tauUs);
-        const ringdownTau =
-          tailBrakingFactor > 0
-            ? Math.max(0.14, baseTau * (1 - 0.58 * tailBrakingFactor))
-            : baseTau;
-        const decayEnvelope =
-          postPulseDt > 0
-            ? Math.exp(-pulseEndUs / baseTau) * Math.exp(-postPulseDt / ringdownTau)
-            : Math.exp(-dt / baseTau);
-        cavityPressureKpa +=
-          -pAmp * decayEnvelope * Math.sin(omega * dt - 0.35 * Math.PI);
-      }
+  const prePullPeakV = -0.45 * effectiveDriveVoltageV;
+  const brakePeakV = -effectiveDriveVoltageV * (0.2 + 0.35 * tailBrakingFactor);
+  const interPulseDipV = -0.24 * effectiveDriveVoltageV;
+
+  const evalVoltage = (tUs: number): number => {
+    if (tUs <= prePullStartUs || tUs >= brakeEndUs) return 0;
+
+    if (tUs < prePullEndUs) {
+      const dt = tUs - prePullStartUs;
+      if (dt < rampUs) return prePullPeakV * (dt / rampUs);
+      if (dt <= prePullDurUs - rampUs) return prePullPeakV;
+      return prePullPeakV * clamp((prePullDurUs - dt) / rampUs, 0, 1);
     }
 
+    if (tUs < dwellEndUs) {
+      return 0;
+    }
+
+    if (tUs <= pushEndUs) {
+      for (let k = 0; k < activeDpd; k += 1) {
+        const subStart = dwellEndUs + k * effectiveSubPeriodUs;
+        const subEnd = subStart + pushSingleUs;
+        if (tUs >= subStart && tUs <= subEnd) {
+          const dt = tUs - subStart;
+          if (dt < rampUs) return effectiveDriveVoltageV * (dt / rampUs);
+          if (dt <= rampUs + pwUs) return effectiveDriveVoltageV;
+          return effectiveDriveVoltageV * clamp((pushSingleUs - dt) / rampUs, 0, 1);
+        }
+        if (k < activeDpd - 1) {
+          const nextStart = dwellEndUs + (k + 1) * effectiveSubPeriodUs;
+          if (tUs > subEnd && tUs < nextStart) {
+            const gapPhase = (tUs - subEnd) / Math.max(1e-6, nextStart - subEnd);
+            return interPulseDipV * Math.sin(Math.PI * gapPhase);
+          }
+        }
+      }
+      return 0;
+    }
+
+    // Segment 4: Tail Brake right after final push
+    const u = (tUs - pushEndUs) / brakeDurUs;
+    if (u < 0.2) return brakePeakV * (u / 0.2);
+    if (u <= 0.72) return brakePeakV;
+    return brakePeakV * clamp((1 - u) / 0.28, 0, 1);
+  };
+
+  const baselinePressureKpa = controls.meniscusPressureMbar * 0.1;
+  const pAmp = 14.5 * Math.max(0, effectiveDriveVoltageV - vTh * 0.45) * etaAc;
+  const omegaAc = Math.PI / Math.max(0.05, tAcUs);
+  const ringdownTau =
+    tailBrakingFactor > 0 ? Math.max(0.22, tauUs * (1 - 0.35 * tailBrakingFactor)) : tauUs;
+
+  // Causal damped cavity pressure impulses across pull, dwell reflection, push(es), brake & ringdown
+  const pressureEvents: { tEvent: number; ampKpa: number }[] = [
+    { tEvent: prePullStartUs, ampKpa: -0.62 * pAmp },
+    { tEvent: prePullEndUs, ampKpa: 0.3 * pAmp },
+  ];
+  for (let k = 0; k < activeDpd; k += 1) {
+    const tPushK = dwellEndUs + k * effectiveSubPeriodUs;
+    const gainK = Math.pow(decayStep, k);
+    pressureEvents.push({ tEvent: tPushK, ampKpa: 0.85 * pAmp * gainK });
+    if (k < activeDpd - 1) {
+      pressureEvents.push({ tEvent: tPushK + pushSingleUs, ampKpa: -0.35 * pAmp * gainK });
+    }
+  }
+  pressureEvents.push({
+    tEvent: pushEndUs,
+    ampKpa: -(1.1 + 0.6 * tailBrakingFactor) * pAmp,
+  });
+  pressureEvents.push({
+    tEvent: brakeEndUs,
+    ampKpa: 0.3 * (0.2 + 0.35 * tailBrakingFactor) * pAmp,
+  });
+
+  const evalPressureKpa = (tUs: number): number => {
+    let p = baselinePressureKpa;
+    const postBrakeDt = Math.max(0, tUs - brakeEndUs);
+    for (let e = 0; e < pressureEvents.length; e += 1) {
+      const ev = pressureEvents[e];
+      const dt = tUs - ev.tEvent;
+      if (dt <= 0) continue;
+      const preBrakeSpan = Math.min(dt, Math.max(0, brakeEndUs - ev.tEvent));
+      const env =
+        Math.exp(-preBrakeSpan / tauUs) *
+        (postBrakeDt > 0 ? Math.exp(-postBrakeDt / ringdownTau) : 1);
+      p += ev.ampKpa * env * Math.sin(omegaAc * dt);
+    }
+    return p;
+  };
+
+  // Build ~160 adaptive-resolution timestamps hitting every phase boundary & resolving ringdown
+  const rawTimes: number[] = [
+    0,
+    prePullStartUs,
+    prePullStartUs + rampUs,
+    0.5 * (prePullStartUs + prePullEndUs),
+    prePullEndUs - rampUs,
+    prePullEndUs,
+    0.5 * (prePullEndUs + dwellEndUs),
+    dwellEndUs,
+    pushEndUs + 0.2 * brakeDurUs,
+    pushEndUs + 0.5 * brakeDurUs,
+    pushEndUs + 0.72 * brakeDurUs,
+    brakeEndUs,
+    cycleEndUs,
+  ];
+  for (let k = 0; k < activeDpd; k += 1) {
+    const subStart = dwellEndUs + k * effectiveSubPeriodUs;
+    const subEnd = subStart + pushSingleUs;
+    rawTimes.push(
+      subStart,
+      subStart + rampUs,
+      subStart + 0.5 * pushSingleUs,
+      subEnd - rampUs,
+      subEnd
+    );
+    if (k < activeDpd - 1) {
+      const nextStart = dwellEndUs + (k + 1) * effectiveSubPeriodUs;
+      rawTimes.push(0.5 * (subEnd + nextStart));
+    }
+  }
+
+  const activeEnd = Math.min(cycleEndUs, brakeEndUs + 0.5);
+  const ringMidEnd = Math.min(cycleEndUs, brakeEndUs + 4.5 * tauUs);
+  const nActive = 56;
+  const nRingMid = 64;
+  const nRingTail = 24;
+  for (let i = 1; i < nActive; i += 1) {
+    rawTimes.push((i / nActive) * activeEnd);
+  }
+  for (let i = 1; i <= nRingMid; i += 1) {
+    if (ringMidEnd > activeEnd) {
+      rawTimes.push(activeEnd + (i / nRingMid) * (ringMidEnd - activeEnd));
+    }
+  }
+  for (let i = 1; i < nRingTail; i += 1) {
+    if (cycleEndUs > ringMidEnd) {
+      rawTimes.push(ringMidEnd + (i / nRingTail) * (cycleEndUs - ringMidEnd));
+    }
+  }
+
+  rawTimes.sort((a, b) => a - b);
+  const sampleTimes: number[] = [];
+  for (let i = 0; i < rawTimes.length; i += 1) {
+    const t = clamp(rawTimes[i], 0, cycleEndUs);
+    if (sampleTimes.length === 0 || t - sampleTimes[sampleTimes.length - 1] > 0.002) {
+      sampleTimes.push(t);
+    }
+  }
+  if (sampleTimes[sampleTimes.length - 1] < cycleEndUs - 1e-4) {
+    sampleTimes.push(cycleEndUs);
+  } else {
+    sampleTimes[sampleTimes.length - 1] = cycleEndUs;
+  }
+
+  for (let i = 0; i < sampleTimes.length; i += 1) {
+    const tUs = sampleTimes[i];
     waveformTrace.push({
-      tUs: Number(tUs.toFixed(3)),
-      voltageV: Number(voltageV.toFixed(2)),
-      cavityPressureKpa: Number(cavityPressureKpa.toFixed(1)),
+      tUs: Number(tUs.toFixed(4)),
+      voltageV: Number(evalVoltage(tUs).toFixed(2)),
+      cavityPressureKpa: Number(evalPressureKpa(tUs).toFixed(1)),
     });
   }
 
@@ -465,5 +599,6 @@ export function solveScale1Acoustics(
     strobeKinematics,
     dpdLadder,
     waveformTrace,
+    waveformPhases,
   };
 }

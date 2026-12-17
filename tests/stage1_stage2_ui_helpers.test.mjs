@@ -68,16 +68,42 @@ function createControls(preset, overrides = {}) {
   };
 }
 
-test('Stage 1 Oscilloscope sampler: interpolates V(t)/p(t) and decays post-pulse cleanly', () => {
+test('Stage 1 Oscilloscope sampler: interpolates 5-phase V(t)/p(t) and decays post-pulse cleanly', () => {
   const c = createControls(preset400, { dpd: 2 });
   const scale1 = solveScale1Acoustics(preset400, c);
   const trace = scale1.waveformTrace;
+  const phases = scale1.waveformPhases;
 
   const t0 = sampleWaveformTraceAtUs(trace, 0, c.meniscusPressureMbar);
   assert.ok(Math.abs(t0.voltageV) < 0.1);
 
-  const midPulse = sampleWaveformTraceAtUs(trace, 0.35, c.meniscusPressureMbar);
-  assert.ok(midPulse.voltageV > 10, `expected active drive voltage at 0.35us, got ${midPulse.voltageV}`);
+  const prePullMid = sampleWaveformTraceAtUs(
+    trace,
+    0.5 * (phases.prePullStartUs + phases.prePullEndUs),
+    c.meniscusPressureMbar
+  );
+  assert.ok(prePullMid.voltageV < -2, `expected negative pre-pull voltage, got ${prePullMid.voltageV}`);
+
+  const pushMid = sampleWaveformTraceAtUs(
+    trace,
+    phases.dwellEndUs + (c.pulseWidthNs * 1e-3) * 0.5 + 0.03,
+    c.meniscusPressureMbar
+  );
+  assert.ok(pushMid.voltageV > 10, `expected active drive voltage during push #1, got ${pushMid.voltageV}`);
+
+  const push2Mid = sampleWaveformTraceAtUs(
+    trace,
+    phases.pushEndUs - (c.pulseWidthNs * 1e-3) * 0.5 - 0.03,
+    c.meniscusPressureMbar
+  );
+  assert.ok(push2Mid.voltageV > 10, `expected active drive voltage during push #2, got ${push2Mid.voltageV}`);
+
+  const brakeMid = sampleWaveformTraceAtUs(
+    trace,
+    0.5 * (phases.pushEndUs + phases.brakeEndUs),
+    c.meniscusPressureMbar
+  );
+  assert.ok(brakeMid.voltageV < -1, `expected negative tail-brake voltage, got ${brakeMid.voltageV}`);
 
   const postPulse = sampleWaveformTraceAtUs(trace, 45.0, c.meniscusPressureMbar);
   assert.equal(postPulse.voltageV, 0);

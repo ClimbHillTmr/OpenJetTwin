@@ -17,6 +17,13 @@ import { dct2d, idct2d } from './fft2d.ts';
 const DEFAULT_GRID_N = 128;
 const DEFAULT_PIXELS = DEFAULT_GRID_N * DEFAULT_GRID_N;
 
+export interface LevelingBuildContext {
+  passCount?: number;
+  interPassDelayMs?: number;
+  nominalDropSpacingUm?: number;
+  meanWetDiameterUm?: number;
+}
+
 // Pre-allocated scratch buffers for N=128 zero-allocation scrubbing
 const SCRATCH_SPEC = new Float64Array(DEFAULT_PIXELS);
 const SCRATCH_FIELD = new Float64Array(DEFAULT_PIXELS);
@@ -135,7 +142,11 @@ function buildEmptySpectralField(
   muMpaS: number,
   pinningHalfLifeMs: number,
   nonVolatileSolidsRatio: number,
-  finalEvapLossRatio: number
+  finalEvapLossRatio: number,
+  meanPitchUm = 63.5,
+  meanWetDiameterUm = 0,
+  interPassDelayMs = 0,
+  interPassPinningLockRatio = 0
 ): LevelingSpectralField {
   const totalPixels = gridN * gridN;
   const dxUm = (patchSizeMm * 1000) / gridN;
@@ -157,6 +168,10 @@ function buildEmptySpectralField(
     characteristicLevelingTimeMs: 0,
     coalescenceConnectivityPct: 0,
     wettedCoveragePct: 0,
+    meanPitchUm,
+    meanWetDiameterUm,
+    interPassDelayMs,
+    interPassPinningLockRatio,
     initialPvNm: 0,
     depositedVolumeUm3: 0,
     spectrumRe: new Float64Array(totalPixels),
@@ -184,6 +199,10 @@ function finalizeSpectralFieldFromClusters(params: {
   nonVolatileSolidsRatio: number;
   finalEvapLossRatio: number;
   nominalPitchUm: number;
+  meanPitchUm: number;
+  meanWetDiameterUm: number;
+  interPassDelayMs: number;
+  interPassPinningLockRatio: number;
 }): LevelingSpectralField {
   const {
     gridN,
@@ -201,6 +220,10 @@ function finalizeSpectralFieldFromClusters(params: {
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
     nominalPitchUm,
+    meanPitchUm,
+    meanWetDiameterUm,
+    interPassDelayMs,
+    interPassPinningLockRatio,
   } = params;
 
   const totalPixels = gridN * gridN;
@@ -257,7 +280,11 @@ function finalizeSpectralFieldFromClusters(params: {
       muMpaS,
       pinningHalfLifeMs,
       nonVolatileSolidsRatio,
-      finalEvapLossRatio
+      finalEvapLossRatio,
+      meanPitchUm,
+      meanWetDiameterUm,
+      interPassDelayMs,
+      interPassPinningLockRatio
     );
   }
 
@@ -281,12 +308,15 @@ function finalizeSpectralFieldFromClusters(params: {
         ? maxCoalescedNm - minCoalescedNm
         : 0;
 
-  const characteristicLevelingTimeMs = computeOrchardCharacteristicMs(
+  const mobilityFactor = clamp(1 - 0.85 * interPassPinningLockRatio, 0.05, 1.0);
+  const baseCharacteristicMs = computeOrchardCharacteristicMs(
     hRefNm,
     gammaMnM,
     muMpaS,
     nominalPitchUm
   );
+  const characteristicLevelingTimeMs =
+    baseCharacteristicMs > 0 ? Math.min(1e9, baseCharacteristicMs / mobilityFactor) : 0;
 
   // Build smooth excess height field d0 = h0 - h_cluster_mean inside coalesced support, 0 outside
   const d0 = totalPixels === DEFAULT_PIXELS ? SCRATCH_D0 : new Float64Array(totalPixels);
@@ -323,6 +353,10 @@ function finalizeSpectralFieldFromClusters(params: {
     characteristicLevelingTimeMs,
     coalescenceConnectivityPct,
     wettedCoveragePct,
+    meanPitchUm,
+    meanWetDiameterUm,
+    interPassDelayMs,
+    interPassPinningLockRatio,
     initialPvNm,
     depositedVolumeUm3,
     spectrumRe,
@@ -438,7 +472,11 @@ export function buildLevelingSpectralFieldFromHeightMap(
       muMpaS,
       pinningHalfLifeMs,
       nonVolatileSolidsRatio,
-      finalEvapLossRatio
+      finalEvapLossRatio,
+      nominalPitchUm,
+      0,
+      0,
+      0
     );
   }
 
@@ -463,6 +501,10 @@ export function buildLevelingSpectralFieldFromHeightMap(
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
     nominalPitchUm,
+    meanPitchUm: nominalPitchUm,
+    meanWetDiameterUm: 0,
+    interPassDelayMs: 0,
+    interPassPinningLockRatio: 0,
   });
 }
 
@@ -471,6 +513,90 @@ interface RoiDot {
   cyUm: number;
   rWetUm: number;
   volUm3: number;
+  isSatellite: boolean;
+}
+
+function measureRoiMeanPitchUm(
+  roiDots: readonly RoiDot[],
+  halfPatchUm: number,
+  fallbackPitchUm: number
+): number {
+  const mainIndices: number[] = [];
+  for (let i = 0; i < roiDots.length; i += 1) {
+    if (!roiDots[i].isSatellite) mainIndices.push(i);
+  }
+  const sourceIndices =
+    mainIndices.length >= 2
+      ? mainIndices
+      : roiDots.map((_, idx) => idx);
+  const n = sourceIndices.length;
+  if (n < 2) return fallbackPitchUm;
+
+  const minDistSqThreshold = 4.0; // ignore coincident multi-pass stack repeats (< 2 um)
+  let sumDist = 0;
+  let validCount = 0;
+
+  if (n <= 80) {
+    for (let i = 0; i < n; i += 1) {
+      const a = roiDots[sourceIndices[i]];
+      let bestSq = Infinity;
+      for (let j = 0; j < n; j += 1) {
+        if (i === j) continue;
+        const b = roiDots[sourceIndices[j]];
+        const dx = a.cxUm - b.cxUm;
+        const dy = a.cyUm - b.cyUm;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > minDistSqThreshold && d2 < bestSq) bestSq = d2;
+      }
+      if (Number.isFinite(bestSq)) {
+        sumDist += Math.sqrt(bestSq);
+        validCount += 1;
+      }
+    }
+    return validCount >= 2 ? sumDist / validCount : fallbackPitchUm;
+  }
+
+  const patchSpanUm = 2 * halfPatchUm;
+  const estCellUm = clamp((patchSpanUm / Math.sqrt(n)) * 1.8, 35, 180);
+  const pitchBuckets = new Map<number, number[]>();
+  const hashOff = 2048;
+  for (let i = 0; i < n; i += 1) {
+    const dot = roiDots[sourceIndices[i]];
+    const gx = Math.floor((dot.cxUm + halfPatchUm) / estCellUm) + hashOff;
+    const gy = Math.floor((dot.cyUm + halfPatchUm) / estCellUm) + hashOff;
+    const key = gx * 8192 + gy;
+    const bucket = pitchBuckets.get(key);
+    if (bucket) bucket.push(sourceIndices[i]);
+    else pitchBuckets.set(key, [sourceIndices[i]]);
+  }
+
+  for (let i = 0; i < n; i += 1) {
+    const idxA = sourceIndices[i];
+    const a = roiDots[idxA];
+    const gx = Math.floor((a.cxUm + halfPatchUm) / estCellUm) + hashOff;
+    const gy = Math.floor((a.cyUm + halfPatchUm) / estCellUm) + hashOff;
+    let bestSq = Infinity;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = pitchBuckets.get((gx + dx) * 8192 + (gy + dy));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b += 1) {
+          const idxB = bucket[b];
+          if (idxB === idxA) continue;
+          const bDot = roiDots[idxB];
+          const ddx = a.cxUm - bDot.cxUm;
+          const ddy = a.cyUm - bDot.cyUm;
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 > minDistSqThreshold && d2 < bestSq) bestSq = d2;
+        }
+      }
+    }
+    if (Number.isFinite(bestSq)) {
+      sumDist += Math.sqrt(bestSq);
+      validCount += 1;
+    }
+  }
+  return validCount >= 2 ? sumDist / validCount : fallbackPitchUm;
 }
 
 /**
@@ -484,7 +610,8 @@ export function buildLevelingSpectralField(
   controls: TwinControlState,
   substrate: SubstrateFieldGeometry,
   scale1: Scale1AcousticsResult,
-  patchSizeMm?: LevelingPatchSizeMm
+  patchSizeMm?: LevelingPatchSizeMm,
+  context?: LevelingBuildContext
 ): LevelingSpectralField {
   const gridN = DEFAULT_GRID_N;
   const totalPixels = gridN * gridN;
@@ -501,12 +628,47 @@ export function buildLevelingSpectralField(
   const activeConcurrencyRatio = clamp(controls.activeConcurrencyPct / 100, 0, 1);
 
   const repVolPl = Math.max(0.2, scale1.mainDropVolumePl || 2.0);
-  const finalEvapLossRatio = clamp(
-    substrate.evaluateDropletWetting(repVolPl, { activeConcurrencyRatio })
-      .evaporationLossPct / 100,
-    0,
-    0.94
-  );
+  const repWet = substrate.evaluateDropletWetting(repVolPl, { activeConcurrencyRatio });
+  const finalEvapLossRatio = clamp(repWet.evaporationLossPct / 100, 0, 0.94);
+
+  const fallbackNominalPitchUm =
+    context?.nominalDropSpacingUm ??
+    (controls.targetMeanPitchUm && controls.targetMeanPitchUm > 0
+      ? clamp(controls.targetMeanPitchUm, 15, 450)
+      : 25400 / Math.max(1, preset.geometry.native_npi));
+  const fallbackWetDiameterUm =
+    context?.meanWetDiameterUm ?? 2 * repWet.wetFootprintRadiusUm;
+
+  const resolvedPassCount =
+    context?.passCount ??
+    Math.max(
+      1,
+      controls.passCountOverride ??
+        (dots.length > 0 ? new Set(dots.map((d) => d.passIndex)).size : 1)
+    );
+  const interPassDelayMs =
+    context?.interPassDelayMs ??
+    (resolvedPassCount > 1
+      ? ((2 * (substrate.dieHalfX + substrate.outerKeepoutMarginXMm)) /
+          Math.max(10, controls.scanSpeedMmS) +
+          0.24) *
+        1000
+      : 0);
+  const interPassPinningEnabled = controls.interPassPinningEnabled !== false;
+  const volatileFraction = clamp(1 - nonVolatileSolidsRatio, 0, 1);
+  const interPassPinningLockRatio =
+    resolvedPassCount > 1 &&
+    nonVolatileSolidsRatio < 0.9999 &&
+    interPassPinningEnabled &&
+    interPassDelayMs > 0
+      ? clamp(
+          (1 - Math.exp(-interPassDelayMs / Math.max(5, pinningHalfLifeMs))) *
+            (1 - 1 / resolvedPassCount) *
+            volatileFraction,
+          0,
+          1
+        )
+      : 0;
 
   if (dots.length === 0) {
     return buildEmptySpectralField(
@@ -516,12 +678,19 @@ export function buildLevelingSpectralField(
       muMpaS,
       pinningHalfLifeMs,
       nonVolatileSolidsRatio,
-      finalEvapLossRatio
+      finalEvapLossRatio,
+      fallbackNominalPitchUm,
+      0,
+      interPassDelayMs,
+      interPassPinningLockRatio
     );
   }
 
   const roiDots: RoiDot[] = [];
   let maxRWetUm = 1;
+  let mainWetDiamSumUm = 0;
+  let mainWetCount = 0;
+  let allWetDiamSumUm = 0;
   for (let i = 0; i < dots.length; i += 1) {
     const d = dots[i];
     if (!Number.isFinite(d.volumePl) || d.volumePl <= 1e-5) continue;
@@ -542,7 +711,18 @@ export function buildLevelingSpectralField(
     ) {
       continue;
     }
-    roiDots.push({ cxUm, cyUm, rWetUm, volUm3: d.volumePl * 1000 });
+    roiDots.push({
+      cxUm,
+      cyUm,
+      rWetUm,
+      volUm3: d.volumePl * 1000,
+      isSatellite: Boolean(d.isSatellite),
+    });
+    allWetDiamSumUm += 2 * rWetUm;
+    if (!d.isSatellite) {
+      mainWetDiamSumUm += 2 * rWetUm;
+      mainWetCount += 1;
+    }
     if (rWetUm > maxRWetUm) maxRWetUm = rWetUm;
   }
 
@@ -555,7 +735,11 @@ export function buildLevelingSpectralField(
       muMpaS,
       pinningHalfLifeMs,
       nonVolatileSolidsRatio,
-      finalEvapLossRatio
+      finalEvapLossRatio,
+      fallbackNominalPitchUm,
+      0,
+      interPassDelayMs,
+      interPassPinningLockRatio
     );
   }
 
@@ -720,7 +904,17 @@ export function buildLevelingSpectralField(
   }
 
   const coalescenceConnectivityPct = (coalescedDots / m) * 100;
-  const nominalPitchUm = 25400 / Math.max(1, preset.geometry.native_npi);
+  const meanPitchUm = measureRoiMeanPitchUm(
+    roiDots,
+    halfPatchUm,
+    fallbackNominalPitchUm
+  );
+  const meanWetDiameterUm =
+    mainWetCount > 0
+      ? mainWetDiamSumUm / mainWetCount
+      : m > 0
+        ? allWetDiamSumUm / m
+        : fallbackWetDiameterUm;
 
   return finalizeSpectralFieldFromClusters({
     gridN,
@@ -737,7 +931,11 @@ export function buildLevelingSpectralField(
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
-    nominalPitchUm,
+    nominalPitchUm: meanPitchUm,
+    meanPitchUm,
+    meanWetDiameterUm,
+    interPassDelayMs,
+    interPassPinningLockRatio,
   });
 }
 
@@ -802,7 +1000,8 @@ export function evaluateLevelingAtTime(
     const gammaSI = Math.max(1e-3, field.gammaMnM * 1e-3);
     const muSI = Math.max(1e-4, field.muMpaS * 1e-3);
     const hRefSI = field.hRefNm * 1e-9;
-    const bOrchard = (gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI);
+    const mobilityFactor = clamp(1 - 0.85 * (field.interPassPinningLockRatio ?? 0), 0.05, 1.0);
+    const bOrchard = ((gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI)) * mobilityFactor;
     const bt = !Number.isFinite(tEffMs)
       ? bOrchard > 0
         ? Infinity

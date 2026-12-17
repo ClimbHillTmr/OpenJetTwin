@@ -675,3 +675,94 @@ test('8. Non-finite guards: tMs=Infinity/NaN/-Infinity, non-finite slice index, 
   assertAllFinite(cleanInf.wetHeightNm, 'cleanInf.wetHeightNm');
   assert.ok(cleanInf.volumeConservationErrorPct < 0.5);
 });
+
+test('9. Extended 600,000 ms timeline stability & multi-pass volatile wet-on-pinned leveling stall', () => {
+  // 1) Non-volatile (solids = 1.0) remains completely unaffected by interPassPinning
+  const nonVol4P = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'fine_multipass',
+      bppMode: 1,
+      dpd: 1,
+      passCountOverride: 4,
+      substratePresetId: 'low_angle_coated_glass',
+      contactAngleDeg: 8.0,
+      nonVolatileSolidsRatio: 1.0,
+      interPassPinningEnabled: true,
+    })
+  );
+  assert.equal(nonVol4P.levelingField.interPassPinningLockRatio, 0);
+  assert.ok(nonVol4P.levelingField.meanPitchUm > 10);
+  assert.ok(nonVol4P.levelingField.meanWetDiameterUm > 20);
+  assert.ok(nonVol4P.levelingField.interPassDelayMs > 100);
+
+  const nonVol600k = evaluateLevelingAtTime(nonVol4P.levelingField, 600_000);
+  assertAllFinite(nonVol600k.wetHeightNm, 'nonVol600k.wetHeightNm');
+  assertAllFinite(nonVol600k.dryHeightNm, 'nonVol600k.dryHeightNm');
+  assert.ok(nonVol600k.volumeConservationErrorPct < 0.5);
+  assert.ok(nonVol600k.planarizationRatioPct > 95);
+
+  // 2) Single-pass volatile ink has zero inter-pass pinning lock
+  const vol1P = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'fast_singlepass',
+      bppMode: 2,
+      dpd: 3,
+      passCountOverride: 1,
+      substratePresetId: 'plasma_primed_wafer',
+      contactAngleDeg: 2.0,
+      nonVolatileSolidsRatio: 0.5,
+      interPassPinningEnabled: true,
+    })
+  );
+  assert.equal(vol1P.levelingField.interPassPinningLockRatio, 0);
+  assert.equal(vol1P.levelingField.interPassDelayMs, vol1P.scale4.interPassDelayS * 1000);
+
+  // 3) Multi-pass volatile ink with interPassPinningEnabled exhibits strong pinning lock & slower leveling
+  const vol4PBase = {
+    strategy: 'fine_multipass',
+    bppMode: 1,
+    dpd: 1,
+    passCountOverride: 4,
+    substratePresetId: 'low_angle_coated_glass',
+    contactAngleDeg: 10.0,
+    nonVolatileSolidsRatio: 0.45,
+    targetMeanPitchUm: 95,
+  };
+  const vol4PPinned = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, { ...vol4PBase, interPassPinningEnabled: true })
+  );
+  const vol4PUnpinned = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, { ...vol4PBase, interPassPinningEnabled: false })
+  );
+
+  assert.ok(vol4PPinned.levelingField.interPassPinningLockRatio > 0.3);
+  assert.equal(vol4PUnpinned.levelingField.interPassPinningLockRatio, 0);
+  assert.ok(
+    vol4PPinned.levelingField.characteristicLevelingTimeMs >
+      vol4PUnpinned.levelingField.characteristicLevelingTimeMs * 1.25
+  );
+
+  const pinnedFrame = evaluateLevelingAtTime(vol4PPinned.levelingField, 25);
+  const unpinnedFrame = evaluateLevelingAtTime(vol4PUnpinned.levelingField, 25);
+  const nonVolFrame = evaluateLevelingAtTime(nonVol4P.levelingField, 25);
+  assert.ok(
+    pinnedFrame.planarizationRatioPct < unpinnedFrame.planarizationRatioPct,
+    `Expected pinned volatile 4P (${pinnedFrame.planarizationRatioPct.toFixed(2)}%) to level slower than unpinned (${unpinnedFrame.planarizationRatioPct.toFixed(2)}%)`
+  );
+  assert.ok(
+    pinnedFrame.planarizationRatioPct < nonVolFrame.planarizationRatioPct,
+    `Expected pinned volatile 4P (${pinnedFrame.planarizationRatioPct.toFixed(2)}%) to level slower than non-volatile (${nonVolFrame.planarizationRatioPct.toFixed(2)}%)`
+  );
+
+  // Extended 600,000 ms volatile + coffee-ring check remains finite & volume-conserving
+  const vol600k = evaluateLevelingAtTime(vol4PPinned.levelingField, 600_000, {
+    coffeeRingEnabled: true,
+  });
+  assertAllFinite(vol600k.wetHeightNm, 'vol600k.wetHeightNm');
+  assertAllFinite(vol600k.dryHeightNm, 'vol600k.dryHeightNm');
+  assert.ok(vol600k.volumeConservationErrorPct < 0.5);
+});

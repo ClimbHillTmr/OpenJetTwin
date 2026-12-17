@@ -106,6 +106,8 @@ export interface Scale4BallisticsResult {
   mesaCoverageCvPct: number;
   passCount: number;
   fieldCycleTimeS: number;
+  /** Single pass traversal + turnaround delay between consecutive passes [s] */
+  interPassDelayS: number;
   passSummaries: PassBallisticsSummary[];
   dots: LandedDropletPoint[];
 }
@@ -192,6 +194,14 @@ export interface TwinControlState {
   importedJob?: JettingJob;
   /** Optional micro-patch FOV size [mm] for 2D thin-film leveling ROI (default 0.8 mm) */
   levelingPatchSizeMm?: LevelingPatchSizeMm;
+  /** Lattice packing topology ('rect' default, 'hex' equilateral staggered rows) */
+  latticeMode?: 'rect' | 'hex';
+  /** Optional discrete base pass count override (1P / 2P / 4P / 6P) */
+  passCountOverride?: 1 | 2 | 4 | 6;
+  /** Optional target lattice pitch [um] overriding default column/row spacing in synthetic mode */
+  targetMeanPitchUm?: number;
+  /** Enables multi-pass inter-pass evaporation & pinning awareness in leveling (default true) */
+  interPassPinningEnabled?: boolean;
 }
 
 export interface CoupledTwinSnapshot {

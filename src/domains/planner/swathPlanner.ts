@@ -47,10 +47,10 @@ export function compileSwathPassPlan(
   const centerNozzleIdx = Math.floor(nNozzles * 0.5);
 
   const makeSyntheticRowResolver =
-    (isSingleRow: boolean) =>
+    (isSingleRow: boolean, rowCountForMap: number) =>
     (rowIdx: number, _pass: PlannedPassDescriptor): number => {
       const rawNozzleIdx = clamp(
-        centerNozzleIdx - Math.floor(nRows / 2) + rowIdx,
+        centerNozzleIdx - Math.floor(rowCountForMap / 2) + rowIdx,
         0,
         nNozzles - 1
       );
@@ -114,18 +114,20 @@ export function compileSwathPassPlan(
 
     return {
       patternSource: 'imported_job',
+      latticeMode: 'rect',
       singleRowMode,
       basePassCount,
       passCount,
       colSpacingMm,
       rowPitchMm: pitchMm,
+      nominalDropSpacingUm: Math.min(colSpacingMm, pitchMm) * 1000,
       nCols,
       nRows,
       centerNozzleIdx,
       paletteDpd,
       passes,
       importedJobEvents,
-      resolveNozzleIndexForRow: makeSyntheticRowResolver(singleRowMode),
+      resolveNozzleIndexForRow: makeSyntheticRowResolver(singleRowMode, nRows),
       decideFireDpd: () => 0,
     };
   }
@@ -140,15 +142,44 @@ export function compileSwathPassPlan(
   }
 
   const singleRowMode = rows > 1 && controls.rowMode === 'single_row_collinear';
+  const latticeMode: 'rect' | 'hex' = controls.latticeMode === 'hex' ? 'hex' : 'rect';
+  const hasCustomPitch =
+    controls.targetMeanPitchUm !== undefined &&
+    Number.isFinite(controls.targetMeanPitchUm) &&
+    controls.targetMeanPitchUm > 0;
+  const customPitchMm = hasCustomPitch
+    ? clamp(controls.targetMeanPitchUm!, 15, 450) / 1000
+    : 0;
+  const effectiveColSpacingMm = hasCustomPitch ? customPitchMm : colSpacingMm;
+  const effectiveRowPitchMm =
+    latticeMode === 'hex'
+      ? Math.sqrt(3) * 0.5 * effectiveColSpacingMm
+      : hasCustomPitch
+        ? customPitchMm
+        : pitchMm;
+  const effectiveNCols = Math.max(
+    1,
+    Math.floor((2 * substrate.fieldHalfX) / effectiveColSpacingMm)
+  );
+  const effectiveNRows = Math.max(
+    1,
+    Math.floor((2 * substrate.fieldHalfY) / effectiveRowPitchMm)
+  );
+  const nominalDropSpacingUm =
+    latticeMode === 'hex' || hasCustomPitch
+      ? effectiveColSpacingMm * 1000
+      : Math.min(effectiveColSpacingMm, effectiveRowPitchMm) * 1000;
 
   const basePassCount =
-    controls.strategy === 'fine_multipass'
-      ? 4
-      : controls.strategy === 'fast_singlepass'
-        ? 1
-        : controls.strategy === 'hybrid_edge_lock'
-          ? 2
-          : Math.max(1, Math.round(4 / Math.max(1, Math.min(4, controls.dpd))));
+    controls.passCountOverride !== undefined
+      ? controls.passCountOverride
+      : controls.strategy === 'fine_multipass'
+        ? 4
+        : controls.strategy === 'fast_singlepass'
+          ? 1
+          : controls.strategy === 'hybrid_edge_lock'
+            ? 2
+            : Math.max(1, Math.round(4 / Math.max(1, Math.min(4, controls.dpd))));
 
   const passCount = singleRowMode ? basePassCount * rows : basePassCount;
 
@@ -167,7 +198,7 @@ export function compileSwathPassPlan(
       ? ((logicalPass * GOLDEN_RATIO_CONJUGATE) % 1) * imperialPitchUm
       : Math.round((logicalPass * imperialPitchUm) / (basePassCount * 10)) * 10;
 
-    const xShiftPassMm = (logicalPass / basePassCount) * colSpacingMm * 0.5;
+    const xShiftPassMm = (logicalPass / basePassCount) * effectiveColSpacingMm * 0.5;
 
     passes.push({
       passIndex: p,
@@ -218,17 +249,34 @@ export function compileSwathPassPlan(
 
   return {
     patternSource: 'synthetic',
+    latticeMode,
     singleRowMode,
     basePassCount,
     passCount,
-    colSpacingMm,
-    rowPitchMm: pitchMm,
-    nCols,
-    nRows,
+    colSpacingMm: effectiveColSpacingMm,
+    rowPitchMm: effectiveRowPitchMm,
+    nominalDropSpacingUm,
+    nCols: effectiveNCols,
+    nRows: effectiveNRows,
     centerNozzleIdx,
     paletteDpd,
     passes,
-    resolveNozzleIndexForRow: makeSyntheticRowResolver(singleRowMode),
+    resolveNozzleIndexForRow: makeSyntheticRowResolver(singleRowMode, effectiveNRows),
+    resolveNominalXMm:
+      latticeMode === 'hex' || hasCustomPitch
+        ? (colIdx: number, xShiftPassMm: number, rowIdx = 0) =>
+            -substrate.fieldHalfX +
+            (colIdx + (latticeMode === 'hex' && (rowIdx & 1) === 1 ? 0.5 : 0)) *
+              effectiveColSpacingMm +
+            xShiftPassMm
+        : undefined,
+    resolveNominalYMm:
+      latticeMode === 'hex' || hasCustomPitch
+        ? (rowIdx: number, subpixelShiftUm: number) =>
+            -substrate.fieldHalfY +
+            rowIdx * effectiveRowPitchMm +
+            subpixelShiftUm / 1000
+        : undefined,
     decideFireDpd,
   };
 }

@@ -136,13 +136,15 @@ export function compileBmpSwathPassPlan(
 
   // 2. Adaptive sampling stride so multi-megapixel BMPs stay >= 60 FPS in Web3D
   const basePassCount =
-    controls.strategy === 'fine_multipass'
-      ? 4
-      : controls.strategy === 'fast_singlepass'
-        ? 1
-        : controls.strategy === 'hybrid_edge_lock'
-          ? 2
-          : 1;
+    controls.passCountOverride !== undefined
+      ? controls.passCountOverride
+      : controls.strategy === 'fine_multipass'
+        ? 4
+        : controls.strategy === 'fast_singlepass'
+          ? 1
+          : controls.strategy === 'hybrid_edge_lock'
+            ? 2
+            : 1;
   const passCount = singleRowMode ? basePassCount * rows : basePassCount;
 
   const estDotsMultiplier = controls.strategy === 'fine_multipass' ? 1.8 : 1.15;
@@ -422,11 +424,13 @@ export function compileBmpSwathPassPlan(
 
   return {
     patternSource: 'bmp',
+    latticeMode: 'rect',
     singleRowMode,
     basePassCount,
     passCount,
     colSpacingMm,
     rowPitchMm,
+    nominalDropSpacingUm: Math.min(colSpacingMm, rowPitchMm) * 1000,
     nCols,
     nRows,
     centerNozzleIdx,

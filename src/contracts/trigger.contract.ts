@@ -67,11 +67,14 @@ export interface ImportedJobEvent {
 
 export interface SwathPlanSpec {
   patternSource: SwathPatternSource;
+  latticeMode: 'rect' | 'hex';
   singleRowMode: boolean;
   basePassCount: number;
   passCount: number;
   colSpacingMm: number;
   rowPitchMm?: number;
+  /** Effective nearest-neighbor center-to-center pitch in the active printing pattern [um] */
+  nominalDropSpacingUm: number;
   nCols: number;
   nRows: number;
   centerNozzleIdx: number;
@@ -83,7 +86,7 @@ export interface SwathPlanSpec {
   /** Optional per-nozzle representative dpd [0 .. 6] derived from active BMP raster */
   perNozzleRepDpdOverride?: Uint8Array;
   resolveNozzleIndexForRow: (rowIdx: number, pass: PlannedPassDescriptor) => number;
-  resolveNominalXMm?: (colIdx: number, xShiftPassMm: number) => number;
+  resolveNominalXMm?: (colIdx: number, xShiftPassMm: number, rowIdx?: number) => number;
   resolveNominalYMm?: (rowIdx: number, subpixelShiftUm: number) => number;
   importedJobEvents?: ImportedJobEvent[];
   decideFireDpd: (

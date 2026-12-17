@@ -545,6 +545,9 @@ export function solveBallisticsWithDomains(
   const pitchMm = pitchUm / 1000;
   const rows = Math.max(1, preset.geometry.rows);
   const { singleRowMode, passCount, colSpacingMm, nCols, nRows } = swathPlan;
+  const rowPitchMm = swathPlan.rowPitchMm ?? pitchMm;
+  const rowPitchUm = rowPitchMm * 1000;
+  const isHexLattice = swathPlan.latticeMode === 'hex';
   const abcComp = controls.abcPhaseCompensation ?? true;
   const rowTimingTrimUm = controls.rowTimingTrimUm ?? 0;
   const interRowVelPct = controls.interRowVelocityDeltaPct ?? 0;
@@ -646,21 +649,22 @@ export function solveBallisticsWithDomains(
     const trenchHalfX = dieHalfX - substrate.collarWidthMm;
     const trenchHalfY = dieHalfYLocal - substrate.collarWidthMm;
     for (let r = 0; r < nRows; r += 1) {
-      const y0 = -fieldHalfY + r * pitchMm;
+      const y0 = -fieldHalfY + r * rowPitchMm;
       const absY0 = y0 < 0 ? -y0 : y0;
       if (absY0 > fieldHalfY || absY0 > dieHalfYLocal) continue;
       const distYUm = (dieHalfYLocal - absY0) * 1000;
       if (distYUm < 45) continue;
       const dyStep = Math.abs(absY0 - trenchHalfY);
-      if (dyStep < pitchMm) continue;
+      if (dyStep < rowPitchMm) continue;
       const inTrenchY = absY0 <= trenchHalfY;
+      const hexOffsetMm = isHexLattice && (r & 1) === 1 ? 0.5 * colSpacingMm : 0;
       const rowOff = r * nCols;
       for (let c = 0; c < nCols; c += 1) {
-        const x0 = -fieldHalfX + c * colSpacingMm;
+        const x0 = -fieldHalfX + c * colSpacingMm + hexOffsetMm;
         const absX0 = x0 < 0 ? -x0 : x0;
         if (absX0 > fieldHalfX - 0.05 || absX0 > dieHalfX) continue;
         if ((dieHalfX - absX0) * 1000 < 45) continue;
-        if (Math.abs(absX0 - trenchHalfX) < pitchMm) continue;
+        if (Math.abs(absX0 - trenchHalfX) < rowPitchMm) continue;
         if (inTrenchY && absX0 <= trenchHalfX) {
           siteZone[rowOff + c] = 1;
           trenchSiteCount += 1;
@@ -778,15 +782,26 @@ export function solveBallisticsWithDomains(
       );
     }
   } else {
-    const colNominalX = new Float64Array(nCols);
-    const colScanSpeed = new Float64Array(nCols);
-    const colValid = new Uint8Array(nCols);
+    const colNominalXEven = new Float64Array(nCols);
+    const colScanSpeedEven = new Float64Array(nCols);
+    const colValidEven = new Uint8Array(nCols);
+    const colDistXUmEven = new Float64Array(nCols);
+    const colInTrenchXEven = new Uint8Array(nCols);
+
+    const colNominalXOdd = isHexLattice ? new Float64Array(nCols) : colNominalXEven;
+    const colScanSpeedOdd = isHexLattice ? new Float64Array(nCols) : colScanSpeedEven;
+    const colValidOdd = isHexLattice ? new Uint8Array(nCols) : colValidEven;
+    const colDistXUmOdd = isHexLattice ? new Float64Array(nCols) : colDistXUmEven;
+    const colInTrenchXOdd = isHexLattice ? new Uint8Array(nCols) : colInTrenchXEven;
+
     const xBoundLimit = swathPlan.bmpSummary ? fieldHalfX * 1.45 : fieldHalfX - 0.05;
     const dieHalfY = substrate.dieHalfY;
     const trenchHalfX = dieHalfX - substrate.collarWidthMm;
     const trenchHalfY = dieHalfY - substrate.collarWidthMm;
-    const colDistXUm = new Float64Array(nCols);
-    const colInTrenchX = new Uint8Array(nCols);
+    const snapCoarseY =
+      !controls.moireFreeStepping &&
+      !isHexLattice &&
+      controls.targetMeanPitchUm === undefined;
 
     for (const passDesc of swathPlan.passes) {
       const {
@@ -801,17 +816,33 @@ export function solveBallisticsWithDomains(
 
       for (let c = 0; c < nCols; c += 1) {
         const nx = swathPlan.resolveNominalXMm
-          ? swathPlan.resolveNominalXMm(c, xShiftPassMm)
+          ? swathPlan.resolveNominalXMm(c, xShiftPassMm, 0)
           : -fieldHalfX + c * colSpacingMm + xShiftPassMm;
-        colNominalX[c] = nx;
+        colNominalXEven[c] = nx;
         const absX = Math.abs(nx);
         if (absX > xBoundLimit || (!swathPlan.bmpSummary && absX > dieHalfX)) {
-          colValid[c] = 0;
+          colValidEven[c] = 0;
         } else {
-          colValid[c] = 1;
-          colScanSpeed[c] = stageWindow.trajectory.speedAtXMm(nx);
-          colDistXUm[c] = Math.max(0, dieHalfX - absX) * 1000;
-          colInTrenchX[c] = absX <= trenchHalfX ? 1 : 0;
+          colValidEven[c] = 1;
+          colScanSpeedEven[c] = stageWindow.trajectory.speedAtXMm(nx);
+          colDistXUmEven[c] = Math.max(0, dieHalfX - absX) * 1000;
+          colInTrenchXEven[c] = absX <= trenchHalfX ? 1 : 0;
+        }
+
+        if (isHexLattice) {
+          const nxOdd = swathPlan.resolveNominalXMm
+            ? swathPlan.resolveNominalXMm(c, xShiftPassMm, 1)
+            : -fieldHalfX + (c + 0.5) * colSpacingMm + xShiftPassMm;
+          colNominalXOdd[c] = nxOdd;
+          const absXOdd = Math.abs(nxOdd);
+          if (absXOdd > xBoundLimit || (!swathPlan.bmpSummary && absXOdd > dieHalfX)) {
+            colValidOdd[c] = 0;
+          } else {
+            colValidOdd[c] = 1;
+            colScanSpeedOdd[c] = stageWindow.trajectory.speedAtXMm(nxOdd);
+            colDistXUmOdd[c] = Math.max(0, dieHalfX - absXOdd) * 1000;
+            colInTrenchXOdd[c] = absXOdd <= trenchHalfX ? 1 : 0;
+          }
         }
       }
 
@@ -826,8 +857,8 @@ export function solveBallisticsWithDomains(
 
         let nominalYMm = swathPlan.resolveNominalYMm
           ? swathPlan.resolveNominalYMm(r, subpixelShiftUm)
-          : -fieldHalfY + r * pitchMm + subpixelShiftUm / 1000;
-        if (!controls.moireFreeStepping) {
+          : -fieldHalfY + r * rowPitchMm + subpixelShiftUm / 1000;
+        if (snapCoarseY) {
           nominalYMm = Math.round(nominalYMm / 0.025) * 0.025;
         }
         const absY = Math.abs(nominalYMm);
@@ -850,6 +881,13 @@ export function solveBallisticsWithDomains(
             : 0;
         const rowDistYUm = Math.max(0, dieHalfY - absY) * 1000;
         const rowInTrenchY = !swathPlan.bmpSummary && absY <= trenchHalfY;
+
+        const useOddHex = isHexLattice && (r & 1) === 1;
+        const colNominalX = useOddHex ? colNominalXOdd : colNominalXEven;
+        const colScanSpeed = useOddHex ? colScanSpeedOdd : colScanSpeedEven;
+        const colValid = useOddHex ? colValidOdd : colValidEven;
+        const colDistXUm = useOddHex ? colDistXUmOdd : colDistXUmEven;
+        const colInTrenchX = useOddHex ? colInTrenchXOdd : colInTrenchXEven;
 
         for (let c = 0; c < nCols; c += 1) {
           if (colValid[c] === 0) continue;
@@ -939,9 +977,9 @@ export function solveBallisticsWithDomains(
     emitCtx.countFootMesa > 0
       ? emitCtx.sumFootMesaUm / emitCtx.countFootMesa
       : nominalFootprintUm;
-  const wYTrench = clamp((meanFootTrenchUm / (0.5 * pitchUm) - 0.5) * 0.45, 0, 0.5);
+  const wYTrench = clamp((meanFootTrenchUm / (0.5 * rowPitchUm) - 0.5) * 0.45, 0, 0.5);
   const wXTrench = clamp((meanFootTrenchUm / (0.5 * colSpacingUm) - 0.5) * 0.45, 0, 0.5);
-  const wYMesa = clamp((meanFootMesaUm / (0.5 * pitchUm) - 0.5) * 0.45, 0, 0.5);
+  const wYMesa = clamp((meanFootMesaUm / (0.5 * rowPitchUm) - 0.5) * 0.45, 0, 0.5);
   const wXMesa = clamp((meanFootMesaUm / (0.5 * colSpacingUm) - 0.5) * 0.45, 0, 0.5);
   const smoothSyntheticLattice = swathPlan.patternSource === 'synthetic';
 
@@ -1197,6 +1235,7 @@ export function solveBallisticsWithDomains(
         ),
     passCount,
     fieldCycleTimeS: stageWindow.fieldCycleTimeS,
+    interPassDelayS: stageWindow.fieldCycleTimeS / Math.max(1, passCount),
     passSummaries,
     dots,
   };
