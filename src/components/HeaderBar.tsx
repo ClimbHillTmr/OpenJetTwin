@@ -29,7 +29,7 @@ export interface HeaderBarProps {
   onCycleTheme: () => void;
 }
 
-export const BrandEmblem: React.FC<{ size?: number }> = ({ size = 28 }) => (
+export const BrandEmblem: React.FC<{ size?: number }> = ({ size = 24 }) => (
   <svg
     width={size}
     height={size}
@@ -78,14 +78,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const themeBadge = themeMode === 'auto' ? 'AUTO' : isDark ? 'NIGHT' : 'DAY';
 
   const causalStages: { id: Exclude<ActiveStage, 'overview'>; num: string; label: string }[] = [
-    { id: 'jetting', num: '1', label: zh ? '出墨' : 'Jetting' },
+    { id: 'jetting', num: '1', label: zh ? '出墨与着陆' : 'Jet & Land' },
     { id: 'plan', num: '2', label: zh ? '打印方案' : 'Print Plan' },
-    { id: 'leveling', num: '3', label: zh ? '落点·铺展·流平' : 'Land·Spread·Level' },
+    { id: 'leveling', num: '3', label: zh ? '铺展与流平' : 'Spread & Level' },
   ];
 
   return (
     <header
-      className="sticky top-0 z-30 border-b backdrop-blur-md px-3.5 min-h-[52px] py-1.5 flex flex-wrap items-center justify-between gap-2.5 transition-colors"
+      className="h-11 shrink-0 z-30 border-b backdrop-blur-md px-3 flex items-center justify-between gap-2 whitespace-nowrap transition-colors"
       style={{
         backgroundColor: 'var(--header-bg)',
         borderColor: 'var(--line)',
@@ -95,11 +95,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       <button
         type="button"
         onClick={() => onSelectStage('jetting')}
-        className="flex items-center gap-2 text-left hover:opacity-90 transition"
+        className="flex items-center gap-1.5 text-left hover:opacity-90 transition shrink-0"
       >
-        <BrandEmblem size={28} />
+        <BrandEmblem size={24} />
         <strong
-          className="text-base font-bold tracking-tight"
+          className="text-sm font-bold tracking-tight"
           style={{ letterSpacing: '-0.03em', color: 'var(--ink)' }}
         >
           OpenJetTwin
@@ -109,7 +109,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       {/* Center: Causal 3-Pillar Pill Bar + Pipeline Overview */}
       <nav
         aria-label={zh ? '三支柱因果阶段导航' : 'Three-pillar causal stage navigation'}
-        className="flex flex-wrap items-center gap-1 rounded-xl border px-1.5 py-1"
+        className="flex items-center gap-0.5 rounded-lg border px-1 py-0.5 shrink-0"
         style={{
           backgroundColor: 'var(--surface-subtle)',
           borderColor: 'var(--line-strong)',
@@ -121,7 +121,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <React.Fragment key={st.id}>
               {idx > 0 && (
                 <ChevronRight
-                  className="h-3.5 w-3.5 shrink-0"
+                  className="h-3 w-3 shrink-0"
                   style={{ color: 'var(--muted)' }}
                   aria-hidden="true"
                 />
@@ -129,7 +129,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectStage(st.id)}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition"
                 style={
                   active
                     ? {
@@ -145,7 +145,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 }
               >
                 <span
-                  className="inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-mono"
+                  className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[9.5px] font-mono"
                   style={
                     active
                       ? {
@@ -167,7 +167,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         })}
 
         <span
-          className="h-4 w-px mx-1"
+          className="h-3.5 w-px mx-0.5"
           style={{ backgroundColor: 'var(--line-strong)' }}
           aria-hidden="true"
         />
@@ -175,7 +175,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           type="button"
           onClick={() => onSelectStage('overview')}
-          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition"
           style={
             activeStage === 'overview'
               ? {
@@ -190,15 +190,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 }
           }
         >
-          <LayoutGrid className="h-3.5 w-3.5" />
+          <LayoutGrid className="h-3 w-3" />
           <span>{zh ? '总览' : 'Overview'}</span>
         </button>
       </nav>
 
       {/* Right: Head Preset + Engineering Drawer + Theme + Language */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 shrink-0">
         <label
-          className="flex items-center gap-1 rounded-lg border px-2 h-8 text-xs shadow-sm"
+          className="flex items-center rounded-md border px-2 h-7 text-[11.5px] shadow-sm"
           style={{
             backgroundColor: 'var(--surface)',
             borderColor: 'var(--line-strong)',
@@ -208,7 +208,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             aria-label={zh ? '选择喷头预设' : 'Select printhead preset'}
             value={activePresetId}
             onChange={(e) => onSelectPreset(e.target.value)}
-            className="bg-transparent font-medium focus:outline-none max-w-[165px] truncate cursor-pointer ojt-tabular"
+            className="bg-transparent font-medium focus:outline-none max-w-[148px] truncate cursor-pointer ojt-tabular"
             style={{ color: 'var(--ink)' }}
           >
             {presets.map((p) => (
@@ -229,7 +229,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           type="button"
           onClick={onToggleDrawer}
-          className={`ojt-btn h-8 !py-0 relative ${drawerOpen ? 'ojt-btn-primary' : ''}`}
+          className={`ojt-btn h-7 !px-2 !py-0 !text-[11.5px] relative ${drawerOpen ? 'ojt-btn-primary' : ''}`}
           title={
             auxiliaryWarningTitle ??
             (zh
@@ -237,11 +237,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               : 'Open Auxiliary Engineering & Calibration Drawer')
           }
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <SlidersHorizontal className="h-3 w-3" />
           <span>{zh ? '工程辅控' : 'Engineering'}</span>
           {hasAuxiliaryWarning && (
             <span
-              className="w-2 h-2 rounded-full shrink-0"
+              className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{
                 backgroundColor: drawerOpen ? '#fbbf24' : '#d97706',
                 boxShadow: '0 0 0 2px var(--surface)',
@@ -254,22 +254,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           type="button"
           onClick={onCycleTheme}
-          className="ojt-btn h-8 !py-0 font-medium"
+          className="ojt-btn h-7 !px-2 !py-0 font-medium !text-[11px]"
           title={solarSummary}
           aria-label={solarSummary}
         >
           {isDark ? (
-            <Moon className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+            <Moon className="h-3 w-3" style={{ color: 'var(--accent)' }} />
           ) : (
-            <Sun className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+            <Sun className="h-3 w-3" style={{ color: 'var(--accent)' }} />
           )}
-          <span className="hidden sm:inline font-mono text-[10.5px]">{themeBadge}</span>
+          <span className="hidden md:inline font-mono text-[10px]">{themeBadge}</span>
         </button>
 
         <button
           type="button"
           onClick={onToggleLanguage}
-          className="ojt-btn h-8 !py-0 font-semibold tracking-wide min-w-[38px]"
+          className="ojt-btn h-7 !px-2 !py-0 !text-[11px] font-semibold tracking-wide min-w-[34px]"
           aria-label={zh ? 'Switch to English' : '切换为中文'}
         >
           {zh ? 'EN' : '中'}

@@ -245,6 +245,16 @@ export interface SwathPlayerRenderParams {
   showUnderlay: boolean;
   showZones: boolean;
   showArrows: boolean;
+  colorByPhase?: boolean;
+}
+
+const ABC_PHASE_COLORS_LIGHT = ['#1b6b80', '#c46a1c', '#5e4fb2', '#366863'] as const;
+const ABC_PHASE_COLORS_DARK = ['#68d2d0', '#f0af68', '#a69bf2', '#a5d1c2'] as const;
+
+export function resolveAbcPhaseColor(phase: number, isLight: boolean): string {
+  const palette = isLight ? ABC_PHASE_COLORS_LIGHT : ABC_PHASE_COLORS_DARK;
+  const idx = ((Math.round(phase) % palette.length) + palette.length) % palette.length;
+  return palette[idx];
 }
 
 const DPD_COLORS_LIGHT = [
@@ -385,6 +395,7 @@ export function renderSwathPlayerCanvas({
   showUnderlay,
   showZones,
   showArrows,
+  colorByPhase = false,
 }: SwathPlayerRenderParams): void {
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
@@ -537,6 +548,8 @@ export function renderSwathPlayerCanvas({
       ctx.fillStyle = pal.alertStroke;
     } else if (d.isSatellite) {
       ctx.fillStyle = pal.sandStroke;
+    } else if (colorByPhase) {
+      ctx.fillStyle = resolveAbcPhaseColor(d.phase, isLight);
     } else {
       ctx.fillStyle = ramp[clamp(d.dpd, 0, 6)];
     }
@@ -660,7 +673,9 @@ export function renderSwathPlayerCanvas({
         ctx.fillStyle = pal.alertStroke;
         ctx.fillRect(nx - 2, ny - 2, 4, 4);
       } else if (firingNow && noz.isEnabledForPattern) {
-        ctx.fillStyle = pal.sageStroke;
+        ctx.fillStyle = colorByPhase
+          ? resolveAbcPhaseColor(noz.phase, isLight)
+          : pal.sageStroke;
         ctx.beginPath();
         ctx.arc(nx, ny, 2.7, 0, Math.PI * 2);
         ctx.fill();
@@ -691,6 +706,42 @@ export function renderSwathPlayerCanvas({
       ? `第 ${sweep.passOrdinal + 1}/${sweep.passCount} 趟 (${sweep.direction}) · 喷孔 #${sweep.activeNozzleMin}–#${sweep.activeNozzleMax} · ${sweep.cumulativeCoveragePct.toFixed(1)}%`
       : `Pass ${sweep.passOrdinal + 1}/${sweep.passCount} (${sweep.direction}) · Nozzles #${sweep.activeNozzleMin}–#${sweep.activeNozzleMax} · ${sweep.cumulativeCoveragePct.toFixed(1)}%`;
   drawPillTag(ctx, padL + 6, 6, headerTag, pillFill, pal.axis, pal.driveStroke);
+
+  if (colorByPhase) {
+    const phases = Math.max(1, preset.geometry.shared_wall_phases);
+    const labels = ['A', 'B', 'C', 'D'].slice(0, Math.min(4, Math.max(3, phases)));
+    const itemW = 20;
+    const pw = labels.length * itemW + 10;
+    const zoneTagW = showZones
+      ? ctx.measureText(
+          zh
+            ? `虚线: 边缘保护带 (${(substrate.collarWidthMm * 1000).toFixed(0)}µm)`
+            : `Dashed: Edge Guard (${(substrate.collarWidthMm * 1000).toFixed(0)}µm)`
+        ).width + 18
+      : 0;
+    const px = Math.max(padL + 220, w - padR - pw - zoneTagW);
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(px, 6, pw, 17, 5);
+    ctx.fillStyle = pillFill;
+    ctx.fill();
+    ctx.strokeStyle = pal.axis;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.font = '700 9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    labels.forEach((lbl, idx) => {
+      const col = resolveAbcPhaseColor(idx, isLight);
+      const ix = px + 6 + idx * itemW;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(ix + 3, 14.5, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillText(lbl, ix + 8, 15);
+    });
+    ctx.restore();
+  }
 
   if (showZones) {
     const zoneTag = zh

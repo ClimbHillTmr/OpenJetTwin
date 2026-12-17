@@ -25,14 +25,13 @@ import {
   evaluateLevelingAtTime,
   extractCrossSection,
   getSubstratePresetById,
-  LIST_SUBSTRATE_PRESETS,
 } from '../../domains/index.ts';
 import {
   getCanvasPalette,
   type Language,
   type ResolvedTheme,
 } from '../../utils/themeAndI18n.ts';
-import { SliderRow } from '../dock/SliderRow';
+import { StepperControl } from '../dock';
 import { Viewport2Web3D } from '../Viewport2Web3D';
 import { Viewport3DotMatrix } from '../Viewport3DotMatrix';
 import {
@@ -53,6 +52,15 @@ import {
   type MicroFilmSceneHandles,
 } from '../viewports/web3dMicroFilmFactory';
 import type { EngineeringDrawerSection } from './Stage1Jetting';
+import {
+  LEVELING_LOG_SLIDER_MAX,
+  LEVELING_MAX_MS,
+  computeWetVsPitchSummary,
+  formatLevelingTimeLabel,
+  formatOrchardTauCompact,
+  logSliderPosToTMs,
+  tMsToLogSliderPos,
+} from './stage3TimelineHelpers';
 
 export type Stage3Lens = 'film_profile' | 'landing_loupe' | 'web3d';
 export type Web3DScaleMode = 'micro' | 'macro';
@@ -69,21 +77,36 @@ export interface Stage3LevelingProps {
 
 const PATCH_SIZE_OPTIONS: readonly LevelingPatchSizeMm[] = [0.5, 0.8, 1.6];
 
-function formatOrchardTau(tauMs: number): string {
-  if (!Number.isFinite(tauMs) || tauMs <= 0) return '—';
-  if (tauMs >= 100000) return `${(tauMs / 1000).toFixed(0)} s`;
-  if (tauMs >= 2000) return `${(tauMs / 1000).toFixed(2)} s`;
-  return `${tauMs.toFixed(0)} ms`;
-}
+const SUBSTRATE_SHORT_OPTIONS: readonly {
+  id: SubstratePresetId;
+  zh: string;
+  en: string;
+}[] = [
+  { id: 'low_angle_coated_glass', zh: '低角亲液玻璃', en: 'Low-Angle Glass' },
+  { id: 'plasma_primed_wafer', zh: '活化硅片', en: 'Plasma Wafer' },
+  { id: 'high_dome_glass', zh: '高穹顶玻璃', en: 'High-Dome Glass' },
+  { id: 'patterned_quartz_template', zh: '石英模板', en: 'Quartz Template' },
+  { id: 'custom_substrate', zh: '自定义', en: 'Custom' },
+];
+
+const TIME_CHIPS: readonly { labelZh: string; labelEn: string; ms: number }[] = [
+  { labelZh: '0ms', labelEn: '0ms', ms: 0 },
+  { labelZh: '10ms', labelEn: '10ms', ms: 10 },
+  { labelZh: '100ms', labelEn: '100ms', ms: 100 },
+  { labelZh: '1s', labelEn: '1s', ms: 1000 },
+  { labelZh: '10s', labelEn: '10s', ms: 10000 },
+  { labelZh: '100s', labelEn: '100s', ms: 100000 },
+  { labelZh: '600s', labelEn: '600s', ms: 600000 },
+];
 
 function getFilmRegimeLabel(regime: FilmRegime, zh: boolean): string {
   switch (regime) {
     case 'continuous_film':
-      return zh ? '连续流平膜' : 'Continuous Film';
+      return zh ? '连续流平膜' : 'Continuous';
     case 'partial_coalescence':
-      return zh ? '局部并合流平' : 'Partial Coalescence';
+      return zh ? '局部并合' : 'Partial Coal';
     case 'isolated_pinned_caps':
-      return zh ? '孤立球冠未并合' : 'Isolated Pinned Caps';
+      return zh ? '孤立球冠未并合' : 'Isolated Caps';
     case 'empty':
       return zh ? 'ROI 无液滴' : 'Empty ROI';
   }
@@ -120,15 +143,18 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
 
   const zh = lang === 'zh';
   const resolvedTheme: ResolvedTheme = isNight ? 'dark' : 'light';
-  const { substrate, stageWindow, envelope, impactSpreading, levelingField } = snapshot;
+  const { substrate, swathPlan, scale4, impactSpreading, levelingField } = snapshot;
 
   const canCoffeeRing = substrate.nonVolatileSolidsRatio < 0.98;
   const effectiveCoffeeRing = canCoffeeRing && coffeeRingEnabled;
+  const canInterPassPinning =
+    swathPlan.passCount > 1 && substrate.nonVolatileSolidsRatio < 0.9999;
+  const interPassPinningEnabled = controls.interPassPinningEnabled !== false;
 
-  // Refs for glitch-free rAF loops without tearing down animation per frame
   const fieldRef = useRef(levelingField);
   fieldRef.current = levelingField;
   const tMsRef = useRef(tMs);
+  const logPosRef = useRef(tMsToLogSliderPos(tMs));
   const dryCuredRef = useRef(dryCured);
   dryCuredRef.current = dryCured;
   const coffeeRingRef = useRef(effectiveCoffeeRing);
@@ -147,8 +173,6 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   themeRef.current = resolvedTheme;
   const zhRef = useRef(zh);
   zhRef.current = zh;
-  const isNightRef = useRef(isNight);
-  isNightRef.current = isNight;
 
   const frame: LevelingFrameResult = useMemo(
     () =>
@@ -174,8 +198,8 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     const mapCanvas = mapCanvasRef.current;
     if (mapCanvas) {
       const rect = mapCanvas.getBoundingClientRect();
-      const w = Math.max(260, rect.width);
-      const h = Math.max(210, rect.height);
+      const w = Math.max(240, rect.width);
+      const h = Math.max(200, rect.height);
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
       if (mapCanvas.width !== targetW || mapCanvas.height !== targetH) {
@@ -205,8 +229,8 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     const profCanvas = profileCanvasRef.current;
     if (profCanvas) {
       const rect = profCanvas.getBoundingClientRect();
-      const w = Math.max(260, rect.width);
-      const h = Math.max(130, rect.height);
+      const w = Math.max(240, rect.width);
+      const h = Math.max(120, rect.height);
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
       if (profCanvas.width !== targetW || profCanvas.height !== targetH) {
@@ -233,7 +257,6 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     }
   };
 
-  // ResizeObserver & initial canvas mount for 2D Film & Profile canvases
   useEffect(() => {
     if (activeLens !== 'film_profile') return;
     const redrawCurrent = () => {
@@ -252,17 +275,18 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     return () => ro.disconnect();
   }, [activeLens]);
 
-  // Static redraw on non-playing interaction updates (never disrupts playing tMsRef)
   useEffect(() => {
     if (activeLens !== 'film_profile' || playing) return;
     tMsRef.current = tMs;
+    logPosRef.current = tMsToLogSliderPos(tMs);
     draw2DLensCanvases(frame, profile);
   }, [activeLens, frame, hoverCell, playing, profile, resolvedTheme, sliceAxis, sliceIndex, tMs, zh]);
 
   const microCamRef = useRef(microCam);
   microCamRef.current = microCam;
+  const isNightRef = useRef(isNight);
+  isNightRef.current = isNight;
 
-  // Dedicated Micro-Film Three.js mount & render loop (never recreated on timeline ticks)
   useEffect(() => {
     if (activeLens !== 'web3d' || web3dScale !== 'micro') return;
     const container = microContainerRef.current;
@@ -286,7 +310,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         ? new ResizeObserver(() => {
             if (!microContainerRef.current || !microHandlesRef.current) return;
             const w = Math.max(240, microContainerRef.current.clientWidth);
-            const h = Math.max(210, microContainerRef.current.clientHeight);
+            const h = Math.max(200, microContainerRef.current.clientHeight);
             microHandlesRef.current.camera.aspect = w / h;
             microHandlesRef.current.camera.updateProjectionMatrix();
             microHandlesRef.current.renderer.setSize(w, h);
@@ -313,14 +337,12 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     };
   }, [activeLens, web3dScale]);
 
-  // Sync Micro-Film theme without redundant geometry rebuild during playback
   useEffect(() => {
     const handles = microHandlesRef.current;
     if (!handles || activeLens !== 'web3d' || web3dScale !== 'micro') return;
     updateMicroFilmTheme(handles, isNight);
   }, [activeLens, isNight, web3dScale]);
 
-  // Static Micro-Film geometry sync when paused (rAF loop drives playback directly)
   useEffect(() => {
     const handles = microHandlesRef.current;
     if (!handles || activeLens !== 'web3d' || web3dScale !== 'micro' || playing) return;
@@ -330,7 +352,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     });
   }, [activeLens, frame, isNight, levelingField, playing, sliceAxis, sliceIndex, web3dScale]);
 
-  // Glitch-free timeline playback loop (depends ONLY on [playing])
+  // Smooth multi-decade logarithmic playback loop (0 ms -> 600 s)
   useEffect(() => {
     if (!playing) return;
     let rafId = 0;
@@ -341,8 +363,10 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
       const dtS = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
 
-      let nextT = tMsRef.current + dtS * 420;
-      if (nextT > 2000) nextT = 0;
+      let nextPos = logPosRef.current + dtS * 145;
+      if (nextPos > LEVELING_LOG_SLIDER_MAX) nextPos = 0;
+      logPosRef.current = nextPos;
+      const nextT = logSliderPosToTMs(nextPos);
       tMsRef.current = nextT;
 
       const animFrame = evaluateLevelingAtTime(fieldRef.current, nextT, {
@@ -365,7 +389,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
 
       if (now - lastUiSyncTs >= 65) {
         lastUiSyncTs = now;
-        setTMs(Math.round(nextT));
+        setTMs(nextT);
       }
 
       rafId = requestAnimationFrame(tick);
@@ -399,9 +423,10 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     setPlaying(next);
   };
 
-  const scrubTimeline = (nextTMs: number) => {
-    const clamped = Math.max(0, Math.min(2000, Math.round(nextTMs)));
+  const scrubToTimeMs = (nextTMs: number) => {
+    const clamped = Math.max(0, Math.min(LEVELING_MAX_MS, nextTMs));
     tMsRef.current = clamped;
+    logPosRef.current = tMsToLogSliderPos(clamped);
     setTMs(clamped);
     if (dryCuredRef.current) {
       dryCuredRef.current = false;
@@ -438,14 +463,21 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     a.href = handles.renderer.domElement.toDataURL('image/png');
     a.download = `openjettwin_microfilm_${snapshot.preset.preset_id}_t${Math.round(tMs)}ms.png`;
     a.click();
-    setSnapToast(zh ? '已导出微观液膜 PNG 快照' : 'Exported Micro-Film PNG snapshot');
+    setSnapToast(zh ? '已导出微观液膜 PNG' : 'Exported PNG');
     setTimeout(() => setSnapToast(null), 2500);
   };
 
   const solidsPct = Math.round(substrate.nonVolatileSolidsRatio * 100);
-  const angleStep = controls.contactAngleDeg <= 3.0 ? 0.02 : 0.5;
-  const anglePrecision = controls.contactAngleDeg <= 3.0 ? 2 : 1;
   const activePatchSize: LevelingPatchSizeMm = controls.levelingPatchSizeMm ?? 0.8;
+  const sliderPos = tMsToLogSliderPos(tMs);
+  const timeDisplay = formatLevelingTimeLabel(tMs, dryCured, zh);
+
+  const dWetUm =
+    levelingField.meanWetDiameterUm > 0
+      ? levelingField.meanWetDiameterUm
+      : 2 * scale4.wetFootprintRadiusUm;
+  const pitchUm = levelingField.meanPitchUm;
+  const { ratio: wetPitchRatio, isUnderCoalesced } = computeWetVsPitchSummary(dWetUm, pitchUm);
 
   const regimeBadgeClass =
     levelingField.filmRegime === 'continuous_film'
@@ -456,7 +488,6 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
           ? 'ojt-pill-sand'
           : 'ojt-pill-alert';
 
-  // Active inspect cell coordinates & heights for live readout bar
   const displayCell = hoverCell ?? {
     row: sliceAxis === 'x' ? clampSliceIndex(sliceIndex, levelingField.gridN) : 64,
     col: sliceAxis === 'y' ? clampSliceIndex(sliceIndex, levelingField.gridN) : 64,
@@ -469,125 +500,104 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   const cellHWet = frame.wetHeightNm[cellIdx] ?? 0;
   const cellHDry = frame.dryHeightNm[cellIdx] ?? 0;
 
+  const tauLabel =
+    levelingField.filmRegime === 'isolated_pinned_caps'
+      ? zh ? '未并合钉扎' : 'Pinned'
+      : formatOrchardTauCompact(levelingField.characteristicLevelingTimeMs);
+
+  const lockPct = (levelingField.interPassPinningLockRatio * 100).toFixed(0);
+
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-      {/* Left Control Rail (~304px) — 6 Core Landing / Wetting / Leveling Controls */}
+    <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
+      {/* Left Control Rail (266px) — Pure Spreading, Coalescence & Leveling (V_scan & H_0 inherited from Stage 1) */}
       <aside
-        className="w-full lg:w-[304px] shrink-0 border-b lg:border-b-0 lg:border-r flex flex-col justify-between p-3.5 gap-3"
+        className="w-[266px] shrink-0 h-full flex flex-col justify-between overflow-y-auto ojt-scroll rounded-xl border p-2.5 space-y-2"
         style={{
           backgroundColor: 'var(--bg-alt)',
           borderColor: 'var(--line)',
         }}
       >
-        <div className="space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="ojt-eyebrow flex items-center gap-1.5" style={{ color: 'var(--sage)' }}>
-                <Droplets className="h-3 w-3" />
-                <span>{zh ? 'PILLAR 03 · 落点·铺展·流平' : 'PILLAR 03 · LEVELING'}</span>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="min-w-0">
+              <div className="ojt-eyebrow flex items-center gap-1" style={{ color: 'var(--sage)' }}>
+                <Droplets className="h-3 w-3 shrink-0" />
+                <span className="truncate">{zh ? 'PILLAR 03 · 铺展与流平' : 'PILLAR 03 · LEVELING'}</span>
               </div>
-              <h2 className="ojt-serif-title text-base mt-0.5" style={{ color: 'var(--ink)' }}>
-                {zh ? '气动着陆与薄膜流平' : 'Landing, Spread & Leveling'}
+              <h2 className="ojt-serif-title text-sm truncate" style={{ color: 'var(--ink)' }}>
+                {zh ? '铺展、并合与薄膜流平' : 'Spread, Coalesce & Level'}
               </h2>
             </div>
-            <span className={`px-2 py-0.5 text-[10px] font-semibold shrink-0 ${regimeBadgeClass}`}>
+            <span className={`px-1.5 py-0.5 text-[9.5px] font-semibold shrink-0 ${regimeBadgeClass}`}>
               {getFilmRegimeLabel(levelingField.filmRegime, zh)}
             </span>
           </div>
 
-          <div className="ojt-card ojt-dock-accent-sage p-3 space-y-2.5 text-xs">
-            {/* Control 1: Bridge Scan Speed V_scan */}
-            <SliderRow
-              label={zh ? '滑台扫描速度' : 'Scan Speed'}
-              symbol="V_scan"
-              value={controls.scanSpeedMmS}
-              min={20}
-              max={250}
-              step={5}
-              unit="mm/s"
-              precision={0}
-              highlight={
-                !stageWindow.isConstantVelocityCleared
-                  ? zh
-                    ? `助跑侵入打印区 ${stageWindow.trajectory.dieRampIntrusionMm.toFixed(2)} mm`
-                    : `Ramp intrudes ${stageWindow.trajectory.dieRampIntrusionMm.toFixed(2)} mm`
-                  : envelope.is_speed_over_limit
-                    ? zh
-                      ? `超出 ${controls.bppMode}bpp 行频上限 (${envelope.max_scan_speed_mm_s.toFixed(0)} mm/s)`
-                      : `Exceeds ${controls.bppMode}bpp freq ceiling`
-                    : undefined
-              }
-              highlightTone="alert"
-              onChange={(v) => onChangeControls({ scanSpeedMmS: v })}
-            />
-
-            {/* Control 2: Bridge Standoff Height H_0 */}
-            <SliderRow
-              label={zh ? '喷头工作距' : 'Standoff Gap'}
-              symbol="H_0"
-              value={controls.baseStandoffMm}
-              min={0.5}
-              max={2.0}
-              step={0.05}
-              unit="mm"
-              precision={2}
-              onChange={(v) => onChangeControls({ baseStandoffMm: v })}
-            />
-
-            {/* Control 3: Substrate Preset */}
+          <div className="ojt-card ojt-dock-accent-sage p-2.5 space-y-2.5 text-xs">
+            {/* 1. Substrate Preset Chips */}
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium" style={{ color: 'var(--ink)' }}>
-                  {zh ? '基底表面预设' : 'Substrate Preset'}
+                <span className="font-semibold" style={{ color: 'var(--ink)' }}>
+                  {zh ? '1. 基底预设' : '1. Substrate Preset'}
                 </span>
                 <span className="font-mono text-[10px]" style={{ color: 'var(--muted)' }}>
-                  2R={(2 * snapshot.scale4.wetFootprintRadiusUm).toFixed(0)}µm
+                  2R={dWetUm.toFixed(0)}µm
                 </span>
               </div>
-              <select
-                aria-label={zh ? '选择基底表面预设' : 'Select substrate material preset'}
-                value={substrate.presetId}
-                onChange={(e) => handleSelectSubstratePreset(e.target.value as SubstratePresetId)}
-                className="w-full rounded-md border px-2 py-1.5 text-xs font-medium outline-none transition cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  borderColor: 'var(--line-strong)',
-                  color: 'var(--ink)',
-                }}
-              >
-                {LIST_SUBSTRATE_PRESETS.map((p) => (
-                  <option
-                    key={p.id}
-                    value={p.id}
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      color: 'var(--ink)',
-                    }}
-                  >
-                    {zh ? p.nameZh : p.nameEn}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap gap-1">
+                {SUBSTRATE_SHORT_OPTIONS.map((opt) => {
+                  const active = substrate.presetId === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSelectSubstratePreset(opt.id)}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-medium border transition"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: 'var(--accent-soft)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent)',
+                              fontWeight: 600,
+                            }
+                          : {
+                              backgroundColor: 'var(--surface-subtle)',
+                              borderColor: 'var(--line)',
+                              color: 'var(--ink-secondary)',
+                            }
+                      }
+                    >
+                      {zh ? opt.zh : opt.en}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Control 4: Contact Angle θ_c */}
-            <SliderRow
-              label={zh ? '平衡接触角' : 'Contact Angle'}
+            {/* 2. Contact Angle θ_c */}
+            <StepperControl
+              label={zh ? '2. 平衡接触角' : '2. Contact Angle'}
               symbol="θ_c"
               value={controls.contactAngleDeg}
-              min={0.2}
+              min={0.5}
               max={75.0}
-              step={angleStep}
+              step={controls.contactAngleDeg <= 2.5 ? 0.5 : 1.0}
               unit="°"
-              precision={anglePrecision}
+              precision={1}
               highlight={
                 controls.contactAngleDeg < 1.5
-                  ? zh
-                    ? '亚度级前驱膜超铺展区'
-                    : 'Sub-degree precursor superspreading'
+                  ? zh ? '亚度级超铺展区' : 'Sub-degree superspreading'
                   : undefined
               }
               highlightTone="sage"
+              chips={[
+                { label: '0.5°', value: 0.5 },
+                { label: '2°', value: 2.0 },
+                { label: '8°', value: 8.0 },
+                { label: '18°', value: 18.0 },
+                { label: '32°', value: 32.0 },
+              ]}
               onChange={(v) =>
                 onChangeControls({
                   contactAngleDeg: v,
@@ -596,16 +606,22 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
               }
             />
 
-            {/* Control 5: Non-Volatile Solids φ_solid */}
-            <SliderRow
-              label={zh ? '非挥发固含量' : 'Non-Volatile Solids'}
+            {/* 3. Non-Volatile Solids φ_solid */}
+            <StepperControl
+              label={zh ? '3. 非挥发固含量' : '3. Non-Volatile Solids'}
               symbol="φ_solid"
               value={solidsPct}
               min={10}
               max={100}
-              step={2}
+              step={5}
               unit="%"
               precision={0}
+              chips={[
+                { label: '40%', value: 40 },
+                { label: '70%', value: 70 },
+                { label: '90%', value: 90 },
+                { label: '100%', value: 100 },
+              ]}
               onChange={(v) =>
                 onChangeControls({
                   nonVolatileSolidsRatio: Number((v / 100).toFixed(2)),
@@ -614,17 +630,17 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
               }
             />
 
-            {/* Control 6: Leveling Timeline (0..2000ms + Dry Cure + Play/Pause + Patch Size + Coffee-Ring) */}
+            {/* 4. Logarithmic Leveling Timeline (0ms .. 600s + Dry Cure + FOV + Switches) */}
             <div
-              className="ojt-subcard p-2.5 space-y-2"
+              className="ojt-subcard p-2 space-y-1.5"
               style={{ borderColor: 'var(--accent-border)' }}
             >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-[11px]" style={{ color: 'var(--ink)' }}>
-                  {zh ? '流平演化时间轴' : 'Leveling Timeline'}
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold" style={{ color: 'var(--ink)' }}>
+                  {zh ? '4. 流平时间轴 (Log)' : '4. Leveling Time (Log)'}
                 </span>
-                <span className="font-mono text-[11px] font-bold" style={{ color: 'var(--accent)' }}>
-                  {dryCured ? (zh ? '已固干膜' : 'Dry Cured') : `${Math.round(tMs)} ms`}
+                <span className="font-mono font-bold text-[11px]" style={{ color: 'var(--accent)' }}>
+                  {timeDisplay}
                 </span>
               </div>
 
@@ -632,41 +648,85 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                 <button
                   type="button"
                   onClick={togglePlayback}
-                  className="ojt-btn !px-2 !py-1"
+                  className="ojt-btn !px-1.5 !py-0.5"
                   aria-label={playing ? (zh ? '暂停流平回放' : 'Pause leveling') : zh ? '播放流平演化' : 'Play leveling'}
                 >
-                  {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                 </button>
                 <input
                   type="range"
-                  aria-label={zh ? '流平时间 (毫秒)' : 'Leveling time (ms)'}
+                  aria-label={zh ? '流平对数时间轴' : 'Logarithmic leveling time'}
                   min={0}
-                  max={2000}
-                  step={10}
-                  value={tMs}
+                  max={LEVELING_LOG_SLIDER_MAX}
+                  step={0.5}
+                  value={sliderPos}
                   style={
                     {
-                      '--slider-pct': `${((tMs / 2000) * 100).toFixed(1)}%`,
+                      '--slider-pct': `${((sliderPos / LEVELING_LOG_SLIDER_MAX) * 100).toFixed(1)}%`,
                     } as React.CSSProperties
                   }
-                  onChange={(e) => scrubTimeline(Number(e.target.value))}
-                  className="ojt-slider flex-1"
+                  onChange={(e) => scrubToTimeMs(logSliderPosToTMs(Number(e.target.value)))}
+                  className="ojt-slider flex-1 min-w-0"
                 />
+              </div>
+
+              {/* 8 Milestone Chips: 0ms | 10ms | 100ms | 1s | 10s | 100s | 600s | 固干 */}
+              <div className="grid grid-cols-4 gap-1">
+                {TIME_CHIPS.map((chip) => {
+                  const active =
+                    !dryCured && Math.abs(tMs - chip.ms) <= Math.max(0.5, chip.ms * 0.03);
+                  return (
+                    <button
+                      key={chip.ms}
+                      type="button"
+                      onClick={() => scrubToTimeMs(chip.ms)}
+                      className="py-0.5 rounded font-mono text-[9.5px] font-semibold border transition"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: 'var(--accent)',
+                              borderColor: 'var(--accent)',
+                              color: 'var(--accent-ink)',
+                            }
+                          : {
+                              backgroundColor: 'var(--surface)',
+                              borderColor: 'var(--line)',
+                              color: 'var(--ink-secondary)',
+                            }
+                      }
+                    >
+                      {zh ? chip.labelZh : chip.labelEn}
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => {
                     setDryCured((d) => !d);
                     setPlaying(false);
                   }}
-                  className={`ojt-btn !px-2 !py-1 !text-[10.5px] ${dryCured ? 'ojt-btn-primary' : ''}`}
-                  title={zh ? '切换完全挥发固干态 h_dry 视图' : 'Toggle cured dry-film h_dry view'}
+                  className="py-0.5 rounded text-[9.5px] font-semibold border transition"
+                  style={
+                    dryCured
+                      ? {
+                          backgroundColor: 'var(--sage)',
+                          borderColor: 'var(--sage)',
+                          color: 'var(--accent-ink)',
+                        }
+                      : {
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--line)',
+                          color: 'var(--ink-secondary)',
+                        }
+                  }
                 >
                   {zh ? '固干' : 'Dry'}
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                <span className="text-[10.5px]" style={{ color: 'var(--muted)' }}>
+              {/* Patch FOV */}
+              <div className="flex items-center justify-between gap-1 pt-0.5">
+                <span className="text-[10px]" style={{ color: 'var(--muted)' }}>
                   {zh ? '微距视野' : 'Patch FOV'}
                 </span>
                 <div className="grid grid-cols-3 gap-1">
@@ -677,7 +737,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                         key={sz}
                         type="button"
                         onClick={() => onChangeControls({ levelingPatchSizeMm: sz })}
-                        className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold border transition"
+                        className="px-1.5 py-0.2 rounded font-mono text-[9.5px] font-semibold border transition"
                         style={
                           active
                             ? {
@@ -699,19 +759,43 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                 </div>
               </div>
 
-              {canCoffeeRing && (
-                <label className="flex items-center justify-between gap-2 pt-1 border-t cursor-pointer" style={{ borderColor: 'var(--line)' }}>
-                  <span className="text-[10.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                    {zh ? '咖啡环边缘溶质富集' : 'Coffee-Ring Edge Flow'}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={coffeeRingEnabled}
-                    onChange={(e) => setCoffeeRingEnabled(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded cursor-pointer"
-                    style={{ accentColor: 'var(--sand)' }}
-                  />
-                </label>
+              {/* Compact switches: Coffee-Ring & Wet-on-Pinned */}
+              {(canCoffeeRing || canInterPassPinning) && (
+                <div className="space-y-1 pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
+                  {canCoffeeRing && (
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-[10px]" style={{ color: 'var(--ink-secondary)' }}>
+                        {zh ? '咖啡环溶质富集' : 'Coffee-Ring Edge Flow'}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={coffeeRingEnabled}
+                        onChange={(e) => setCoffeeRingEnabled(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded cursor-pointer"
+                        style={{ accentColor: 'var(--sand)' }}
+                      />
+                    </label>
+                  )}
+
+                  {canInterPassPinning && (
+                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                      <span className="text-[10px] truncate" style={{ color: 'var(--ink-secondary)' }}>
+                        {zh
+                          ? `趟间钉扎 Wet-on-Pinned (${lockPct}%)`
+                          : `Wet-on-Pinned (${lockPct}%)`}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={interPassPinningEnabled}
+                        onChange={(e) =>
+                          onChangeControls({ interPassPinningEnabled: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 rounded cursor-pointer"
+                        style={{ accentColor: 'var(--accent)' }}
+                      />
+                    </label>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -719,17 +803,15 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
           <button
             type="button"
             onClick={() => onOpenDrawerSection('substrate')}
-            className="w-full ojt-subcard px-3 py-2 flex items-center justify-between gap-2 text-[11px] font-medium hover:opacity-90 transition"
+            className="w-full ojt-subcard px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[10.5px] font-medium hover:opacity-90 transition"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--sage)' }} />
-              <span className="font-mono">
-                ΔH {controls.waferBowUm}µm · L_acc {stageWindow.accelRampDistanceMm.toFixed(1)}mm
-              </span>
+            <span className="inline-flex items-center gap-1 font-mono truncate">
+              <SlidersHorizontal className="h-3 w-3 shrink-0" style={{ color: 'var(--sage)' }} />
+              <span>ΔH {controls.waferBowUm}µm · θ_z/Row</span>
             </span>
-            <span className="font-semibold whitespace-nowrap" style={{ color: 'var(--accent)' }}>
-              {zh ? '调翘曲/对齐 →' : 'Rig & Bow →'}
+            <span className="font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+              {zh ? '翘曲/标定 →' : 'Bow & Align →'}
             </span>
           </button>
         </div>
@@ -737,19 +819,19 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         <button
           type="button"
           onClick={onNextStage}
-          className="ojt-btn ojt-btn-primary w-full py-2.5 text-xs font-semibold justify-between px-3.5"
+          className="ojt-btn ojt-btn-primary w-full py-2 text-xs font-semibold justify-between px-3 shrink-0"
         >
-          <span>{zh ? '→ 全链路三支柱总览' : '→ Pipeline Overview'}</span>
-          <ArrowRight className="h-4 w-4" />
+          <span>{zh ? '全链路三支柱总览' : 'Pipeline Overview'}</span>
+          <ArrowRight className="h-3.5 w-3.5" />
         </button>
       </aside>
 
       {/* Hero Workspace */}
-      <main className="flex-1 p-3 flex flex-col gap-2.5 min-w-0">
-        {/* Top Lens Switcher + Compact Impact Spreading Badge */}
-        <div className="ojt-card px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+        {/* Compact Top Lens Bar + Live Regime & 2R vs a & Wet-on-Pinned Status Pills */}
+        <div className="ojt-card shrink-0 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
           <div
-            className="flex flex-wrap items-center rounded-lg border p-0.5 gap-0.5"
+            className="flex items-center rounded-md border p-0.5 gap-0.5"
             style={{
               backgroundColor: 'var(--surface-subtle)',
               borderColor: 'var(--line-strong)',
@@ -759,17 +841,17 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
               [
                 {
                   id: 'film_profile',
-                  label: zh ? '2D 膜厚与流平剖面' : '2D Film & Profile',
+                  label: zh ? '2D 膜厚与剖面' : '2D Film & Profile',
                   Icon: Layers,
                 },
                 {
                   id: 'landing_loupe',
-                  label: zh ? '落点微距 6× Loupe' : 'Landing 6× Loupe',
+                  label: zh ? '6× 落点微距' : '6× Landing Loupe',
                   Icon: ZoomIn,
                 },
                 {
                   id: 'web3d',
-                  label: zh ? 'Web3D 连续液膜与喷印仿真' : 'Web3D Film & Rain',
+                  label: zh ? 'Web3D 液膜' : 'Web3D Liquid Film',
                   Icon: Box,
                 },
               ] as const
@@ -780,7 +862,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                   key={id}
                   type="button"
                   onClick={() => setActiveLens(id)}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition"
                   style={
                     active
                       ? {
@@ -788,69 +870,52 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                           color: 'var(--accent)',
                           boxShadow: 'var(--shadow-sm)',
                         }
-                      : {
-                          color: 'var(--ink-secondary)',
-                        }
+                      : { color: 'var(--ink-secondary)' }
                   }
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3 w-3" />
                   <span>{label}</span>
                 </button>
               );
             })}
           </div>
 
-          {/* Compact Impact Spreading Diagnostic Badge */}
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono ojt-tabular">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-mono ojt-tabular shrink-0">
+            <span className={`px-2 py-0.5 font-semibold ${regimeBadgeClass}`}>
+              {getFilmRegimeLabel(levelingField.filmRegime, zh)}
+            </span>
             <span
               className={`px-2 py-0.5 font-semibold ${
-                impactSpreading.isImpactSplash ? 'ojt-pill-alert' : 'ojt-pill-accent'
+                isUnderCoalesced ? 'ojt-pill-sand' : 'ojt-pill-sage'
               }`}
-              title={
-                zh
-                  ? '单滴撞击铺展动力学 (Mundo/Derby 飞溅判据 & Pasandideh-Fard 最大铺展因子)'
-                  : 'Single-drop impact spreading kinetics (Mundo/Derby splash criterion & Pasandideh-Fard β_max)'
-              }
             >
-              We_imp={impactSpreading.weImp.toFixed(1)} · β_max={impactSpreading.betaMax.toFixed(2)}× · K_imp={impactSpreading.kSplash.toFixed(1)}
-              {impactSpreading.isImpactSplash ? (zh ? ' (飞溅!)' : ' (Splash!)') : ''}
+              2R={dWetUm.toFixed(0)}µm {isUnderCoalesced ? '<' : '≥'} a={pitchUm.toFixed(0)}µm
             </span>
-            <span className="ojt-pill-sage px-2 py-0.5">
-              {zh ? '并合率' : 'Coal'} {levelingField.coalescenceConnectivityPct.toFixed(0)}%
-            </span>
+            {canInterPassPinning && (
+              <span
+                className={`px-2 py-0.5 font-semibold ${
+                  interPassPinningEnabled && levelingField.interPassPinningLockRatio > 0.05
+                    ? 'ojt-pill-sand'
+                    : 'ojt-pill-accent'
+                }`}
+              >
+                {interPassPinningEnabled
+                  ? `Wet-on-Pinned ${lockPct}%`
+                  : zh ? '钉扎已关闭' : 'Pinning Off'}
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Uncoalesced Isolated Caps Physics Guidance Banner */}
-        {levelingField.filmRegime === 'isolated_pinned_caps' && (
-          <div
-            className="rounded-lg border px-3 py-2 flex items-center gap-2 text-xs font-medium"
-            style={{
-              backgroundColor: 'var(--sand-soft)',
-              borderColor: 'var(--sand-border)',
-              color: 'var(--sand)',
-            }}
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>
-              {zh
-                ? '液滴未接触并合：降低接触角、增大 dpd 或加密排布以触发连续流平'
-                : 'Droplets uncoalesced: lower contact angle, increase dpd, or tighten pitch to trigger continuous leveling'}
-            </span>
-          </div>
-        )}
-
-        {/* Lens 1: 2D Film Height Map + Draggable Crosshair + Synchronized 1D Cross-Section */}
+        {/* Lens 1: SIDE-BY-SIDE 12-Col One-Screen Layout */}
         {activeLens === 'film_profile' && (
-          <div className="flex-1 flex flex-col gap-2.5 min-h-0">
-            <section className="ojt-card flex-1 min-h-[260px] flex flex-col overflow-hidden">
-              <div className="ojt-viewport-head px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1.5">
-                  <span className="font-semibold" style={{ color: 'var(--ink)' }}>
-                    {zh ? '点击或拖拽移动剖线:' : 'Click / Drag Slice:'}
-                  </span>
+          <div className="flex-1 min-h-0 grid grid-cols-12 gap-2">
+            {/* Left 7 Cols: Square-ish 2D h_wet(x,y,t) Height Map + Slim Slice Bar */}
+            <section className="col-span-7 min-h-0 ojt-card flex flex-col overflow-hidden">
+              <div className="ojt-viewport-head shrink-0 px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px]">
+                <div className="flex items-center gap-1 shrink-0">
                   <div
-                    className="inline-flex rounded-md border p-0.5"
+                    className="inline-flex rounded border p-0.5"
                     style={{
                       backgroundColor: 'var(--surface-subtle)',
                       borderColor: 'var(--line-strong)',
@@ -859,45 +924,45 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                     <button
                       type="button"
                       onClick={() => setSliceAxis('x')}
-                      className="px-2 py-0.5 rounded text-[10.5px] font-medium transition"
+                      className="px-1.5 py-0.2 rounded text-[10px] font-semibold transition"
                       style={
                         sliceAxis === 'x'
                           ? { backgroundColor: 'var(--surface)', color: 'var(--accent)' }
                           : { color: 'var(--muted)' }
                       }
                     >
-                      {zh ? 'X 水平剖线' : 'X-Slice (Row)'}
+                      {zh ? 'X 剖线' : 'X-Slice'}
                     </button>
                     <button
                       type="button"
                       onClick={() => setSliceAxis('y')}
-                      className="px-2 py-0.5 rounded text-[10.5px] font-medium transition"
+                      className="px-1.5 py-0.2 rounded text-[10px] font-semibold transition"
                       style={
                         sliceAxis === 'y'
                           ? { backgroundColor: 'var(--surface)', color: 'var(--accent)' }
                           : { color: 'var(--muted)' }
                       }
                     >
-                      {zh ? 'Y 垂直剖线' : 'Y-Slice (Col)'}
+                      {zh ? 'Y 剖线' : 'Y-Slice'}
                     </button>
                   </div>
                   <button
                     type="button"
                     onClick={() => setSliceIndex(64)}
-                    className="ojt-btn !px-2 !py-0.5 !text-[10.5px]"
-                    title={zh ? '复位剖线至中心 (64)' : 'Center crosshair at 64'}
+                    className="ojt-btn !px-1.5 !py-0.2 !text-[10px]"
+                    title={zh ? '居中剖线' : 'Center crosshair'}
                   >
-                    <Crosshair className="h-3 w-3" />
+                    <Crosshair className="h-2.5 w-2.5" />
                     <span>{zh ? '居中' : 'Center'}</span>
                   </button>
                 </div>
 
-                <div className="font-mono text-[10.5px] ojt-tabular" style={{ color: 'var(--ink-secondary)' }}>
-                  ({cellXUm.toFixed(0)}, {cellYUm.toFixed(0)}) µm · h₀={cellH0.toFixed(0)} · h(t)={cellHWet.toFixed(0)} · dry={cellHDry.toFixed(0)} nm
+                <div className="font-mono text-[10px] ojt-tabular truncate" style={{ color: 'var(--ink-secondary)' }}>
+                  ({cellXUm.toFixed(0)}, {cellYUm.toFixed(0)})µm · h₀={cellH0.toFixed(0)} · h(t)={cellHWet.toFixed(0)} · dry={cellHDry.toFixed(0)} nm
                 </div>
               </div>
 
-              <div className="flex-1 min-h-[225px] relative">
+              <div className="flex-1 min-h-0 relative">
                 <canvas
                   ref={mapCanvasRef}
                   onPointerDown={(e) => {
@@ -921,21 +986,154 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                   onPointerLeave={() => {
                     if (!draggingCrosshairRef.current) setHoverCell(null);
                   }}
-                  className="w-full h-full min-h-[225px] cursor-crosshair block"
+                  className="w-full h-full cursor-crosshair block"
                 />
               </div>
             </section>
 
-            {/* Bottom 1D Cross-Section Profile */}
-            <section className="ojt-card h-[195px] shrink-0 flex flex-col overflow-hidden">
-              <canvas ref={profileCanvasRef} className="w-full h-full block" />
-            </section>
+            {/* Right 5 Cols: 1D Cross-Section Profile + 2x3 KPI Grid + Diagnosis Strip */}
+            <div className="col-span-5 min-h-0 flex flex-col gap-2">
+              <section className="flex-[55] min-h-0 ojt-card flex flex-col overflow-hidden">
+                <canvas ref={profileCanvasRef} className="w-full h-full flex-1 min-h-0 block" />
+              </section>
+
+              <div className="flex-[45] min-h-0 flex flex-col gap-1.5">
+                {/* 2x3 Film Metrology KPI Grid */}
+                <div className="flex-1 min-h-0 grid grid-cols-3 grid-rows-2 gap-1.5 ojt-tabular">
+                  <div className="ojt-card px-2 py-1.5 flex flex-col justify-center">
+                    <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '2R vs 点距 a' : '2R vs Pitch a'}
+                    </div>
+                    <div
+                      className="font-mono text-xs font-bold truncate"
+                      style={{ color: isUnderCoalesced ? 'var(--sand)' : 'var(--sage)' }}
+                    >
+                      {dWetUm.toFixed(0)} / {pitchUm.toFixed(0)} µm
+                    </div>
+                    <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                      2R/a = {wetPitchRatio.toFixed(2)}×
+                    </div>
+                  </div>
+
+                  <div className="ojt-card px-2 py-1.5 flex flex-col justify-center">
+                    <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '并合率 Coal' : 'Coalescence'}
+                    </div>
+                    <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--accent)' }}>
+                      {levelingField.coalescenceConnectivityPct.toFixed(0)}%
+                    </div>
+                    <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '覆盖' : 'Wet'} {levelingField.wettedCoveragePct.toFixed(0)}%
+                    </div>
+                  </div>
+
+                  <div className="ojt-card px-2 py-1.5 flex flex-col justify-center">
+                    <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '粗糙度 Ra' : 'Roughness Ra'}
+                    </div>
+                    <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--ink)' }}>
+                      {frame.roughnessRaNm.toFixed(1)} <span className="text-[9.5px] font-normal">nm</span>
+                    </div>
+                    <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '湿均' : 'Wet'} {frame.meanWetThicknessNm.toFixed(0)} nm
+                    </div>
+                  </div>
+
+                  <div className="ojt-card px-2 py-1.5 flex flex-col justify-center">
+                    <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '峰谷 PV' : 'Peak-Valley PV'}
+                    </div>
+                    <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--ink)' }}>
+                      {frame.peakToValleyNm.toFixed(0)} <span className="text-[9.5px] font-normal">nm</span>
+                    </div>
+                    <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                      PV₀ {levelingField.initialPvNm.toFixed(0)} nm
+                    </div>
+                  </div>
+
+                  <div className="ojt-card px-2 py-1.5 flex flex-col justify-center">
+                    <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '流平率 Plan' : 'Planarization'}
+                    </div>
+                    <div
+                      className="font-mono text-xs font-bold truncate"
+                      style={{
+                        color:
+                          frame.planarizationRatioPct >= 50
+                            ? 'var(--sage)'
+                            : frame.planarizationRatioPct > 0
+                              ? 'var(--accent)'
+                              : 'var(--sand)',
+                      }}
+                    >
+                      {frame.planarizationRatioPct.toFixed(1)}%
+                    </div>
+                    <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? '守恒' : 'Err'} {frame.volumeConservationErrorPct.toFixed(2)}%
+                    </div>
+                  </div>
+
+                  <div className="ojt-card px-2 py-1.5 flex flex-col justify-center">
+                    <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
+                      {zh ? 'Orchard τ / 干膜' : 'Orchard τ / Dry'}
+                    </div>
+                    <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--sage)' }}>
+                      {tauLabel}
+                    </div>
+                    <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                      h_dry {frame.meanDryThicknessNm.toFixed(0)} nm
+                    </div>
+                  </div>
+                </div>
+
+                {/* Impact Spreading & Wet-on-Pinned Diagnosis Strip */}
+                <div
+                  className="shrink-0 rounded-lg border px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px] font-mono ojt-tabular"
+                  style={
+                    levelingField.filmRegime === 'isolated_pinned_caps' || impactSpreading.isImpactSplash
+                      ? {
+                          backgroundColor: 'var(--sand-soft)',
+                          borderColor: 'var(--sand-border)',
+                          color: 'var(--sand)',
+                        }
+                      : {
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--line)',
+                          color: 'var(--ink-secondary)',
+                        }
+                  }
+                >
+                  {levelingField.filmRegime === 'isolated_pinned_caps' ? (
+                    <span className="inline-flex items-center gap-1.5 truncate font-sans font-semibold">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        {zh
+                          ? `孤立球冠未并合 (2R=${dWetUm.toFixed(0)}µm < a=${pitchUm.toFixed(0)}µm)：降θ_c / 加密a / 增dpd`
+                          : `Uncoalesced caps (2R=${dWetUm.toFixed(0)}µm < a=${pitchUm.toFixed(0)}µm): lower θ_c or tighten pitch`}
+                      </span>
+                    </span>
+                  ) : (
+                    <>
+                      <span className="truncate">
+                        We_imp={impactSpreading.weImp.toFixed(1)} · β_max={impactSpreading.betaMax.toFixed(2)}× · K_imp={impactSpreading.kSplash.toFixed(1)}
+                        {impactSpreading.isImpactSplash ? (zh ? ' (飞溅)' : ' (Splash)') : ''}
+                      </span>
+                      <span className="shrink-0 font-semibold">
+                        {canInterPassPinning
+                          ? `Pin ${lockPct}% · Δt=${levelingField.interPassDelayMs.toFixed(0)}ms`
+                          : `r_eq=${impactSpreading.rEqUm.toFixed(1)}µm`}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
         {/* Lens 2: Sub-micron Landing Dots & 6× Loupe */}
         {activeLens === 'landing_loupe' && (
-          <div className="flex-1 flex flex-col min-h-[420px]">
+          <div className="flex-1 min-h-0 flex flex-col">
             <Viewport3DotMatrix
               snapshot={snapshot}
               lang={lang}
@@ -951,12 +1149,12 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
           </div>
         )}
 
-        {/* Lens 3: Two-Scale Web3D (Micro Film [default] vs Macro Wafer & Gantry) */}
+        {/* Lens 3: Two-Scale Web3D (Micro Film vs Macro Wafer & Gantry) */}
         {activeLens === 'web3d' && (
-          <div className="flex-1 flex flex-col gap-2 min-h-[420px]">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex-1 min-h-0 flex flex-col gap-1.5">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-1">
               <div
-                className="inline-flex rounded-lg border p-0.5 gap-0.5"
+                className="inline-flex rounded-md border p-0.5 gap-0.5"
                 style={{
                   backgroundColor: 'var(--surface-subtle)',
                   borderColor: 'var(--line-strong)',
@@ -965,7 +1163,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                 <button
                   type="button"
                   onClick={() => setWeb3dScale('micro')}
-                  className="px-2.5 py-1 rounded-md text-xs font-semibold transition"
+                  className="px-2 py-0.5 rounded text-[11px] font-semibold transition"
                   style={
                     web3dScale === 'micro'
                       ? {
@@ -977,13 +1175,13 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                   }
                 >
                   {zh
-                    ? `微观连续液膜 (${levelingField.patchSizeMm.toFixed(2)} mm)`
+                    ? `微观液膜 (${levelingField.patchSizeMm.toFixed(2)} mm)`
                     : `Micro Film (${levelingField.patchSizeMm.toFixed(2)} mm)`}
                 </button>
                 <button
                   type="button"
                   onClick={() => setWeb3dScale('macro')}
-                  className="px-2.5 py-1 rounded-md text-xs font-semibold transition"
+                  className="px-2 py-0.5 rounded text-[11px] font-semibold transition"
                   style={
                     web3dScale === 'macro'
                       ? {
@@ -994,33 +1192,32 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                       : { color: 'var(--ink-secondary)' }
                   }
                 >
-                  {zh ? '整机晶圆台架 (10 mm)' : 'Macro Wafer & Gantry (10 mm)'}
+                  {zh ? '整机晶圆台架 (10 mm)' : 'Macro Wafer (10 mm)'}
                 </button>
               </div>
-              <span className="font-mono text-[11px]" style={{ color: 'var(--muted)' }}>
+              <span className="font-mono text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
                 {web3dScale === 'micro'
                   ? zh
-                    ? '128×128 光滑流平表面 · 随时间实时演化'
-                    : '128×128 morphing liquid surface · synced to t'
+                    ? '128×128 实时流平曲面 · 同步对数时间轴'
+                    : '128×128 morphing film · synced to t'
                   : zh
-                    ? '宏观测评：真行距多排喷嘴 + 接触角球冠 + ROI 微距框'
-                    : 'Macro: physical row rails + θ_c caps + glowing ROI box'}
+                    ? '宏观测评：真行距多排喷嘴 + 接触角球冠 + ROI 框'
+                    : 'Macro: multi-row rails + θ_c caps + ROI box'}
               </span>
             </div>
 
             {web3dScale === 'micro' ? (
-              <section className="ojt-card flex-1 relative overflow-hidden min-h-[380px]">
+              <section className="ojt-card flex-1 min-h-0 relative overflow-hidden">
                 <div
                   ref={microContainerRef}
                   className="absolute inset-0 cursor-grab active:cursor-grabbing"
                 />
 
-                {/* Micro Film HUD Overlay */}
-                <div className="ojt-hud-glass absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1 rounded-lg px-2 py-1 text-[10.5px]">
+                <div className="ojt-hud-glass absolute top-2 left-2 flex flex-wrap items-center gap-1 rounded-lg px-2 py-1 text-[10px]">
                   <button
                     type="button"
                     onClick={togglePlayback}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition"
                     style={{
                       backgroundColor: 'var(--accent-soft)',
                       border: '1px solid var(--accent-border)',
@@ -1034,7 +1231,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                   <button
                     type="button"
                     onClick={() => setSliceAxis((a) => (a === 'x' ? 'y' : 'x'))}
-                    className="rounded-md px-1.5 py-0.5 font-mono font-medium border transition"
+                    className="rounded px-1.5 py-0.5 font-mono font-medium border transition"
                     style={{
                       backgroundColor: 'var(--surface)',
                       borderColor: 'var(--line-strong)',
@@ -1044,18 +1241,12 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                     {sliceAxis === 'x' ? (zh ? 'X 剖线' : 'X-Slice') : zh ? 'Y 剖线' : 'Y-Slice'}
                   </button>
 
-                  <span
-                    className="h-3.5 w-px mx-0.5"
-                    style={{ backgroundColor: 'var(--line-strong)' }}
-                    aria-hidden="true"
-                  />
-
-                  <Eye className="h-3 w-3" style={{ color: 'var(--muted)' }} />
+                  <Eye className="h-3 w-3 ml-0.5" style={{ color: 'var(--muted)' }} />
                   {(
                     [
                       { id: 'iso', label: zh ? '等轴测' : 'Iso' },
-                      { id: 'cross_section', label: zh ? '截面侧视' : 'Cross-Section' },
-                      { id: 'top_down', label: zh ? '正交俯视' : 'Top-Down' },
+                      { id: 'cross_section', label: zh ? '截面' : 'Slice' },
+                      { id: 'top_down', label: zh ? '俯视' : 'Top' },
                     ] as const
                   ).map((cam) => {
                     const active = microCam === cam.id;
@@ -1069,7 +1260,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                             setMicroFilmCameraPreset(microHandlesRef.current, cam.id);
                           }
                         }}
-                        className="rounded-md px-1.5 py-0.5 font-medium transition"
+                        className="rounded px-1.5 py-0.5 font-medium transition"
                         style={
                           active
                             ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
@@ -1082,16 +1273,16 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                   })}
                 </div>
 
-                <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                <div className="absolute top-2 right-2 flex items-center gap-1.5">
                   {snapToast && (
-                    <span className="ojt-hud-glass ojt-pill-sage px-2 py-1 text-[10.5px] font-medium">
+                    <span className="ojt-hud-glass ojt-pill-sage px-2 py-0.5 text-[10px] font-medium">
                       {snapToast}
                     </span>
                   )}
                   <button
                     type="button"
                     onClick={captureMicroPng}
-                    className="ojt-btn !px-2 !py-1 !text-[10.5px]"
+                    className="ojt-btn !px-2 !py-0.5 !text-[10px]"
                   >
                     <Camera className="h-3 w-3" />
                     <span>PNG</span>
@@ -1099,14 +1290,14 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                 </div>
 
                 <div
-                  className="ojt-hud-glass absolute bottom-2 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[10.5px] font-mono ojt-tabular pointer-events-none"
+                  className="ojt-hud-glass absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[10px] font-mono ojt-tabular pointer-events-none"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
                   <span>
                     ROI {levelingField.patchSizeMm.toFixed(2)}×{levelingField.patchSizeMm.toFixed(2)} mm · θ_c={substrate.contactAngleDeg.toFixed(1)}°
                   </span>
                   <span>
-                    t={dryCured ? 'Dry' : `${Math.round(tMs)}ms`} · Ra={frame.roughnessRaNm.toFixed(1)}nm · Plan={frame.planarizationRatioPct.toFixed(1)}%
+                    t={timeDisplay} · Ra={frame.roughnessRaNm.toFixed(1)}nm · Plan={frame.planarizationRatioPct.toFixed(1)}%
                   </span>
                 </div>
               </section>
@@ -1119,106 +1310,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
             )}
           </div>
         )}
-
-        {/* Bottom KPI Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 ojt-tabular">
-          <div className="ojt-card px-3 py-1.5">
-            <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {zh ? '均方粗糙度 Ra' : 'Roughness Ra'}
-            </div>
-            <div className="font-mono text-sm font-bold" style={{ color: 'var(--accent)' }}>
-              {frame.roughnessRaNm.toFixed(1)}{' '}
-              <span className="text-[10px] font-normal" style={{ color: 'var(--muted)' }}>
-                nm
-              </span>
-            </div>
-            <div className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              {zh ? '湿均值' : 'Wet'} {frame.meanWetThicknessNm.toFixed(0)} nm
-            </div>
-          </div>
-
-          <div className="ojt-card px-3 py-1.5">
-            <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {zh ? '峰谷起伏 PV' : 'Peak-to-Valley PV'}
-            </div>
-            <div className="font-mono text-sm font-bold" style={{ color: 'var(--ink)' }}>
-              {frame.peakToValleyNm.toFixed(1)}{' '}
-              <span className="text-[10px] font-normal" style={{ color: 'var(--muted)' }}>
-                nm
-              </span>
-            </div>
-            <div className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              PV₀ = {levelingField.initialPvNm.toFixed(0)} nm
-            </div>
-          </div>
-
-          <div className="ojt-card px-3 py-1.5">
-            <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {zh ? '流平率 Planarization' : 'Planarization %'}
-            </div>
-            <div
-              className="font-mono text-sm font-bold"
-              style={{
-                color:
-                  frame.planarizationRatioPct >= 50
-                    ? 'var(--sage)'
-                    : frame.planarizationRatioPct > 0
-                      ? 'var(--accent)'
-                      : 'var(--sand)',
-              }}
-            >
-              {frame.planarizationRatioPct.toFixed(1)}%
-            </div>
-            <div className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              {zh ? '质量守恒' : 'Mass Err'} {frame.volumeConservationErrorPct.toFixed(2)}%
-            </div>
-          </div>
-
-          <div className="ojt-card px-3 py-1.5">
-            <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {zh ? 'Orchard 特征时间 τ' : 'Orchard τ'}
-            </div>
-            <div className="font-mono text-sm font-bold" style={{ color: 'var(--sage)' }}>
-              {levelingField.filmRegime === 'isolated_pinned_caps'
-                ? zh ? '未并合钉扎' : 'Pinned (N/A)'
-                : formatOrchardTau(levelingField.characteristicLevelingTimeMs)}
-            </div>
-            <div className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              {zh ? '覆盖率' : 'Wet Cov'} {levelingField.wettedCoveragePct.toFixed(0)}%
-            </div>
-          </div>
-
-          <div className="ojt-card px-3 py-1.5">
-            <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {zh ? '固化干膜均厚 h_dry' : 'Mean Dry h_dry'}
-            </div>
-            <div className="font-mono text-sm font-bold" style={{ color: 'var(--ink)' }}>
-              {frame.meanDryThicknessNm.toFixed(1)}{' '}
-              <span className="text-[10px] font-normal" style={{ color: 'var(--muted)' }}>
-                nm
-              </span>
-            </div>
-            <div className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              {zh ? '固含' : 'Solids'} {solidsPct}%
-            </div>
-          </div>
-
-          <div className="ojt-card px-3 py-1.5">
-            <div className="text-[10px]" style={{ color: 'var(--muted)' }}>
-              {zh ? '气动着陆 RMS' : 'Landing RMS'}
-            </div>
-            <div className="font-mono text-sm font-bold" style={{ color: 'var(--accent)' }}>
-              {snapshot.scale4.landingRmsErrorUm.toFixed(1)}{' '}
-              <span className="text-[10px] font-normal" style={{ color: 'var(--muted)' }}>
-                µm
-              </span>
-            </div>
-            <div className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-              r_eq={impactSpreading.rEqUm.toFixed(1)}µm
-            </div>
-          </div>
-        </div>
-      </main>
+      </div>
     </div>
   );
 };

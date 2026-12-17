@@ -258,8 +258,8 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
     {
       stage: 'jetting' as const,
       num: '01',
-      eyebrow: zh ? 'PILLAR 01 · 出墨' : 'PILLAR 01 · JETTING',
-      title: zh ? '声腔波形与微滴成型' : 'Acoustics & Drop Formation',
+      eyebrow: zh ? 'PILLAR 01 · 出墨与着陆' : 'PILLAR 01 · JET & LAND',
+      title: zh ? '声腔波形、微滴成型与气动偏置' : 'Acoustics, Drops & Standoff Flight',
       badge: `${preset.geometry.native_npi} NPI`,
       pillClass: 'ojt-pill-accent',
       Icon: Zap,
@@ -272,26 +272,26 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
           tone: 'var(--ink)',
         },
         {
-          label: zh ? '喷射初速' : 'Jet Vel',
-          value: `${scale1.initialVelocityMS.toFixed(1)} m/s`,
+          label: zh ? '着陆偏置' : 'Aero Lag',
+          value: `${(scale4.netAeroLagUm ?? 0).toFixed(1)} µm`,
           tone: 'var(--accent)',
         },
       ],
-      cta: zh ? '进入此环节 →' : 'Open Jetting →',
+      cta: zh ? '进入此环节' : 'Open Jetting',
     },
     {
       stage: 'plan' as const,
       num: '02',
       eyebrow: zh ? 'PILLAR 02 · 打印方案' : 'PILLAR 02 · PRINT PLAN',
-      title: zh ? '版图编译与多趟排程' : 'Pattern & Swath Plan',
+      title: zh ? '点阵拓扑、趟数与三相补偿' : 'Lattice, Passes & ABC Phase',
       badge: `${swathPlan.passCount} ${zh ? '趟' : 'P'}`,
       pillClass: 'ojt-pill-accent',
       Icon: Layers,
       canvasRef: planThumbRef,
       kpis: [
         {
-          label: zh ? '总趟数' : 'Passes',
-          value: `${swathPlan.passCount}`,
+          label: zh ? '点距 a' : 'Pitch a',
+          value: `${levelingField.meanPitchUm.toFixed(0)} µm`,
           tone: 'var(--accent)',
         },
         {
@@ -300,26 +300,26 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
           tone: 'var(--ink)',
         },
         {
-          label: zh ? '边缘越界' : 'Edge Spill',
-          value: `${scale4.keepoutOverhangUm.toFixed(1)} µm`,
-          tone: scale4.keepoutOverhangUm > 0.5 ? 'var(--alert)' : 'var(--sage)',
+          label: zh ? '趟间间隔' : 'Δt_pass',
+          value: `${(scale4.interPassDelayS * 1000).toFixed(0)} ms`,
+          tone: 'var(--sage)',
         },
       ],
-      cta: zh ? '进入此环节 →' : 'Open Print Plan →',
+      cta: zh ? '进入此环节' : 'Open Print Plan',
     },
     {
       stage: 'leveling' as const,
       num: '03',
-      eyebrow: zh ? 'PILLAR 03 · 落点·铺展·流平' : 'PILLAR 03 · LEVELING',
-      title: zh ? '气动着陆与毛细流平' : 'Landing, Spread & Leveling',
+      eyebrow: zh ? 'PILLAR 03 · 铺展与流平' : 'PILLAR 03 · LEVELING',
+      title: zh ? '润湿铺展、并合与薄膜流平' : 'Wetting, Coalescence & Leveling',
       badge: `θ_c=${substrate.contactAngleDeg.toFixed(1)}°`,
       pillClass: 'ojt-pill-sage',
       Icon: Droplets,
       canvasRef: filmThumbRef,
       kpis: [
         {
-          label: zh ? '着陆 RMS' : 'Landing RMS',
-          value: `${scale4.landingRmsErrorUm.toFixed(1)} µm`,
+          label: zh ? '并合率' : 'Coal %',
+          value: `${levelingField.coalescenceConnectivityPct.toFixed(0)}%`,
           tone: 'var(--accent)',
         },
         {
@@ -333,39 +333,39 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
           tone: 'var(--ink)',
         },
       ],
-      cta: zh ? '进入此环节 →' : 'Open Leveling →',
+      cta: zh ? '进入此环节' : 'Open Leveling',
     },
   ];
 
   return (
-    <main className="flex-1 p-4 flex flex-col gap-4 max-w-7xl w-full mx-auto">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="h-full flex flex-col justify-between min-h-0 gap-3 max-w-7xl w-full mx-auto py-1">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="ojt-eyebrow">
             {zh ? '因果三支柱全链路总览' : 'THREE-PILLAR CAUSAL PIPELINE OVERVIEW'}
           </div>
-          <h2 className="ojt-serif-title text-lg mt-0.5" style={{ color: 'var(--ink)' }}>
+          <h2 className="ojt-serif-title text-base mt-0.5" style={{ color: 'var(--ink)' }}>
             {zh
-              ? '① 出墨 → ② 打印方案 → ③ 落点·铺展·流平'
-              : '1 Jetting → 2 Print Plan → 3 Landing, Spreading & Leveling'}
+              ? '① 出墨与着陆 → ② 打印方案 → ③ 铺展与流平'
+              : '1 Jet & Land → 2 Print Plan → 3 Spread & Level'}
           </h2>
         </div>
         <div className="flex items-center gap-2 text-xs font-mono ojt-tabular">
-          <span className="ojt-pill-sage px-2.5 py-1">
+          <span className="ojt-pill-sage px-2 py-0.5">
             {zh ? '纯降阶解析模型 ROM_ANALYTICAL_SI' : 'ROM_ANALYTICAL_SI'}
           </span>
-          <span className="ojt-pill-accent px-2.5 py-1">
+          <span className="ojt-pill-accent px-2 py-0.5">
             {snapshot.solveDurationMs.toFixed(2)} ms · 7-Domain
           </span>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1 items-stretch">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 flex-1 min-h-0 items-stretch">
         {cards.map((card) => (
-          <section key={card.stage} className="ojt-card p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-2.5 flex-1 flex flex-col">
-              <div className="flex items-center justify-between">
-                <span className={`${card.pillClass} inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10.5px] font-bold`}>
+          <section key={card.stage} className="ojt-card p-3 flex flex-col justify-between gap-2 min-h-0">
+            <div className="space-y-2 flex-1 min-h-0 flex flex-col">
+              <div className="flex items-center justify-between shrink-0">
+                <span className={`${card.pillClass} inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[10px] font-bold`}>
                   <card.Icon className="h-3 w-3" />
                   <span>{card.eyebrow}</span>
                 </span>
@@ -374,23 +374,23 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
                 </span>
               </div>
 
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--ink)' }}>
+              <h3 className="text-xs font-semibold shrink-0" style={{ color: 'var(--ink)' }}>
                 {card.title}
               </h3>
 
               {/* Live Mini-Canvas Thumbnail */}
               <div
-                className="rounded-lg border overflow-hidden flex-1 min-h-[168px]"
+                className="rounded-lg border overflow-hidden flex-1 min-h-0"
                 style={{ borderColor: 'var(--line)' }}
               >
-                <canvas ref={card.canvasRef} className="w-full h-full min-h-[168px] block" />
+                <canvas ref={card.canvasRef} className="w-full h-full block" />
               </div>
 
               {/* 3 Headline KPIs */}
-              <div className="grid grid-cols-3 gap-1.5 font-mono text-xs ojt-tabular">
+              <div className="shrink-0 grid grid-cols-3 gap-1.5 font-mono text-[11px] ojt-tabular">
                 {card.kpis.map((kpi) => (
-                  <div key={kpi.label} className="ojt-subcard p-2">
-                    <span className="text-[10px] block font-sans truncate" style={{ color: 'var(--muted)' }}>
+                  <div key={kpi.label} className="ojt-subcard p-1.5">
+                    <span className="text-[9.5px] block font-sans truncate" style={{ color: 'var(--muted)' }}>
                       {kpi.label}
                     </span>
                     <strong style={{ color: kpi.tone }}>{kpi.value}</strong>
@@ -402,14 +402,14 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
             <button
               type="button"
               onClick={() => onSelectStage(card.stage)}
-              className="ojt-btn ojt-btn-primary w-full justify-between px-3 py-2"
+              className="ojt-btn ojt-btn-primary w-full justify-between px-3 py-1.5 shrink-0"
             >
               <span>{card.cta}</span>
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </section>
         ))}
       </div>
-    </main>
+    </div>
   );
 };

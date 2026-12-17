@@ -5,17 +5,28 @@ import { compileSwathPassPlan, getSubstrateGeometry, solveCoupledTwin, solveScal
 import {
   advanceStrobeClockUs,
   computeStrobeKinematicsState,
+  layoutWaveformPhaseBadges,
   resolveStrobePhaseLabel,
   sampleWaveformTraceAtUs,
 } from '../src/components/viewports/acousticsCanvasRenderer.ts';
 import {
+  computeFlightGapVisualRatio,
+  interpolateTrajectoryAtPhase,
+} from '../src/components/viewports/flightTrajectoryRenderer.ts';
+import {
   computeSwathSweepState,
+  resolveAbcPhaseColor,
   resolveBmpQuantMaxLevels,
   resolveCarriageActiveRowMask,
   resolveEdgeGuardStrategyTransition,
   resolveHistogramVisibleMaxDpd,
   sampleCarriageNozzleIndices,
 } from '../src/components/viewports/swathPlayerRenderer.ts';
+import {
+  clampStepperValue,
+  computeSliderPct,
+  stepStepperValue,
+} from '../src/components/dock/stepperHelpers.ts';
 
 const preset400 = JSON.parse(
   fs.readFileSync(
@@ -266,5 +277,64 @@ test('Stage 1 Strobe misfire phaseLabel & 99.0 us slider bound wrap', () => {
   for (const prev of [0, 98.8, 98.95, 99.0, 99.4]) {
     const wrapped = advanceStrobeClockUs(prev, 0.05, 22);
     assert.ok(wrapped >= 0 && wrapped < 99.0, `Expected wrapped strobe < 99.0, got ${wrapped}`);
+  }
+});
+
+test('Phase 3B: StepperControl helpers clamp, step cleanly without float drift, and compute slider %', () => {
+  assert.equal(clampStepperValue(Number.NaN, 0.5, 3.0, 2), 0.5);
+  assert.equal(clampStepperValue(-5, 0.5, 3.0, 2), 0.5);
+  assert.equal(clampStepperValue(9, 0.5, 3.0, 2), 3.0);
+  assert.equal(stepStepperValue(1.0, 0.25, 0.5, 3.0, 2), 1.25);
+  assert.equal(stepStepperValue(0.1 + 0.2, 0.1, 0, 10, 1), 0.4);
+  assert.equal(stepStepperValue(0.5, -0.25, 0.5, 3.0, 2), 0.5);
+  assert.equal(computeSliderPct(1.75, 0.5, 3.0), 50);
+  assert.equal(computeSliderPct(-1, 0.5, 3.0), 0);
+  assert.equal(computeSliderPct(10, 0.5, 3.0), 100);
+});
+
+test('Phase 3B: Stage 1 5-phase waveform badge layout prevents overlap & flight trajectory interpolates standoff gap', async () => {
+  const { sampleDropletFlightTrajectory } = await import('../src/domains/index.ts');
+  const c = createControls(preset400, { dpd: 1, baseStandoffMm: 1.5, scanSpeedMmS: 120 });
+  const scale1 = solveScale1Acoustics(preset400, c);
+  const badges = layoutWaveformPhaseBadges(
+    scale1.waveformPhases,
+    40,
+    360,
+    scale1.waveformPhases.cycleEndUs,
+    38
+  );
+  assert.equal(badges.length, 5);
+  for (let i = 1; i < badges.length; i += 1) {
+    assert.ok(
+      badges[i].labelX - badges[i - 1].labelX >= 37.9,
+      `Phase badges overlapped at ${i}: ${badges[i - 1].labelX} vs ${badges[i].labelX}`
+    );
+  }
+
+  assert.ok(computeFlightGapVisualRatio(0.5) < computeFlightGapVisualRatio(1.5));
+  assert.ok(computeFlightGapVisualRatio(1.5) < computeFlightGapVisualRatio(3.0));
+  assert.equal(computeFlightGapVisualRatio(Number.NaN), computeFlightGapVisualRatio(0.5));
+
+  const profile = sampleDropletFlightTrajectory(
+    scale1.mainDropVolumePl,
+    scale1.initialVelocityMS,
+    1.5,
+    120,
+    preset400.fluid.density_kg_m3
+  );
+  const p0 = interpolateTrajectoryAtPhase(profile.mainPath, 0);
+  const pMid = interpolateTrajectoryAtPhase(profile.mainPath, 0.5);
+  const p1 = interpolateTrajectoryAtPhase(profile.mainPath, 1);
+  assert.ok(p0 && pMid && p1);
+  assert.ok(Math.abs(p0.zMm - 1.5) < 1e-6);
+  assert.ok(pMid.zMm < p0.zMm && pMid.zMm > p1.zMm);
+  assert.equal(p1.zMm, 0);
+  assert.equal(interpolateTrajectoryAtPhase([], 0.5), null);
+});
+
+test('Phase 3B: Stage 2 ABC phase color helper returns distinct colors in day & night palettes', () => {
+  for (const isLight of [true, false]) {
+    const cols = [0, 1, 2].map((ph) => resolveAbcPhaseColor(ph, isLight));
+    assert.equal(new Set(cols).size, 3);
   }
 });

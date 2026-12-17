@@ -5,7 +5,6 @@ import {
   type DrawerSectionRequest,
 } from './components/drawer/EngineeringDrawer';
 import {
-  BrandEmblem,
   HeaderBar,
   type ActiveStage,
 } from './components/HeaderBar';
@@ -16,11 +15,11 @@ import {
 } from './components/stages/Stage1Jetting';
 import { Stage2Plan } from './components/stages/Stage2Plan';
 import { Stage3Leveling } from './components/stages/Stage3Leveling';
+import { UpstreamContextBar } from './components/stages/UpstreamContextBar';
 import type {
   BmpSimulationConfig,
   JettingJob,
   PrintheadPreset,
-  StrategyTag,
   TwinControlState,
 } from './contracts/index.ts';
 import { solveCoupledTwin } from './domains/index.ts';
@@ -159,39 +158,6 @@ export default function App(): React.ReactElement {
     setControls((prev) => ({ ...prev, bmpConfig, importedJob: undefined }));
   };
 
-  const handleSelectStrategy = (strategy: StrategyTag) => {
-    if (strategy === 'fine_multipass') {
-      setControls((prev) => ({
-        ...prev,
-        strategy,
-        dpd: 1,
-        bppMode: 1,
-        importedJob: undefined,
-      }));
-    } else if (strategy === 'fast_singlepass') {
-      setControls((prev) => ({
-        ...prev,
-        strategy,
-        dpd: 4,
-        bppMode: 2,
-        importedJob: undefined,
-      }));
-    } else if (strategy === 'hybrid_edge_lock') {
-      setControls((prev) => ({
-        ...prev,
-        strategy,
-        dpd: 3,
-        bppMode: 2,
-        phaseIsolatedFiring: true,
-        moireFreeStepping: true,
-        ballisticFeedforward: true,
-        importedJob: undefined,
-      }));
-    } else {
-      setControls((prev) => ({ ...prev, strategy, importedJob: undefined }));
-    }
-  };
-
   const handlePatchControls = (patch: Partial<TwinControlState>) => {
     setControls((prev) => ({ ...prev, ...patch }));
   };
@@ -286,7 +252,10 @@ export default function App(): React.ReactElement {
   if (alignmentWarn) warningList.push(zh ? '多排对齐漂移' : 'Alignment drift');
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div
+      className="h-screen overflow-hidden flex flex-col"
+      style={{ height: '100dvh' }}
+    >
       <HeaderBar
         activeStage={activeStage}
         onSelectStage={navigateStage}
@@ -307,7 +276,14 @@ export default function App(): React.ReactElement {
         onCycleTheme={handleCycleTheme}
       />
 
-      <div className="flex-1 flex flex-col justify-between min-h-0">
+      <UpstreamContextBar
+        snapshot={snapshot}
+        activeStage={activeStage}
+        onSelectStage={navigateStage}
+        lang={lang}
+      />
+
+      <main className="flex-1 min-h-0 overflow-hidden px-2.5 py-2 flex flex-col">
         {activeStage === 'jetting' && (
           <Stage1Jetting
             snapshot={snapshot}
@@ -325,7 +301,6 @@ export default function App(): React.ReactElement {
             snapshot={snapshot}
             controls={controls}
             onChangeControls={handlePatchControls}
-            onSelectStrategy={handleSelectStrategy}
             onLoadBmp={(cfg) => handleApplyBmpConfig(cfg)}
             onClearBmp={() => handleApplyBmpConfig(undefined)}
             onClearImportedJob={() =>
@@ -357,47 +332,7 @@ export default function App(): React.ReactElement {
             onSelectStage={navigateStage}
           />
         )}
-
-        <footer
-          className="border-t px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-          style={{
-            borderColor: 'var(--line)',
-            backgroundColor: 'var(--bg-alt)',
-            color: 'var(--muted)',
-          }}
-        >
-          <div className="inline-flex items-center gap-2">
-            <BrandEmblem size={18} />
-            <strong style={{ color: 'var(--ink)' }}>OpenJetTwin</strong>
-            <span>·</span>
-            <span>
-              {zh
-                ? '保持好奇，尊重证据。'
-                : 'Stay curious. Follow the evidence.'}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 text-[11.5px]">
-            <a
-              href="https://climbhilltmr.github.io/inkwave/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:underline"
-              style={{ color: 'var(--accent)' }}
-            >
-              InkWave (1D Waveform Workbench) ↗
-            </a>
-            <span>·</span>
-            <a
-              href="https://github.com/ClimbHillTmr/OpenJetTwin"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:underline"
-            >
-              OpenJetTwin Contributors (MIT) ↗
-            </a>
-          </div>
-        </footer>
-      </div>
+      </main>
 
       <EngineeringDrawer
         open={drawerOpen}

@@ -108,8 +108,8 @@ export function computeFilmColorScaleMaxNm(
 export function computeFilmMapPlotRect(width: number, height: number): FilmMapPlotRect {
   const w = Math.max(240, width);
   const h = Math.max(200, height);
-  const padL = 50;
-  const padR = 72;
+  const padL = 48;
+  const padR = 80;
   const padT = 26;
   const padB = 30;
   const availW = Math.max(80, w - padL - padR);
@@ -118,7 +118,7 @@ export function computeFilmMapPlotRect(width: number, height: number): FilmMapPl
   const plotX = padL + Math.round((availW - plotSize) * 0.5);
   const plotY = padT + Math.round((availH - plotSize) * 0.5);
   const colorbarW = 14;
-  const colorbarX = plotX + plotSize + 14;
+  const colorbarX = plotX + plotSize + 10;
   return { plotX, plotY, plotSize, colorbarX, colorbarW };
 }
 
@@ -645,31 +645,6 @@ export function renderCrossSectionProfileCanvas(
   }
   ctx.stroke();
   ctx.restore();
-
-  // 5b. Mean thickness pill aligned cleanly to right side without overlapping left-edge curves
-  if (hasMeanRef) {
-    ctx.save();
-    const meanLabel = `h̄=${formatNmCompact(meanNm)}`;
-    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const pillPadX = 5;
-    const pillW = ctx.measureText(meanLabel).width + pillPadX * 2;
-    const pillH = 14;
-    const pillX = padL + pw - pillW - 5;
-    const preferredY = meanY - pillH - 2 >= padT + 3 ? meanY - pillH - 2 : meanY + 3;
-    const pillY = Math.max(padT + 3, Math.min(padT + ph - pillH - 3, preferredY));
-    ctx.fillStyle = isNight ? 'rgba(15, 35, 43, 0.86)' : 'rgba(251, 253, 251, 0.90)';
-    ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 4);
-    ctx.fill();
-    ctx.strokeStyle = isNight ? 'rgba(168, 207, 193, 0.35)' : 'rgba(62, 105, 101, 0.28)';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-    ctx.fillStyle = palette.sageStroke;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(meanLabel, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
-    ctx.restore();
-  }
 
   // 4. Optional dry film overlay h_dry(x) when solvent shrinkage or coffee-ring active
   if (showDryOverlay) {

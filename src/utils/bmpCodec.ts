@@ -433,4 +433,28 @@ export const BUILTIN_BMP_TEMPLATES: readonly BuiltinBmpTemplate[] = [
         },
       }),
   },
+  {
+    id: 'gradient_staircase',
+    fileName: 'synthetic_gradient_4bit.bmp',
+    titleZh: '多灰阶梯形剂量场 (梯度 .bmp)',
+    titleEn: 'Multi-Level Grayscale Gradient (.bmp)',
+    descZh: '96×72 (4-bit)：横向 0..3 dpd 阶梯剂量渐变与纵向精细微条纹，用于评估灰阶润湿与流平过渡。',
+    descEn: '96×72 (4-bit): 0..3 dpd grayscale staircase gradient for multi-dose spreading & leveling.',
+    buildBuffer: () =>
+      encodeSyntheticBmpArrayBuffer({
+        width: 96,
+        height: 72,
+        bitDepth: 4,
+        maxLevel: 3,
+        pixelLevelAt: (x, y, w, h) => {
+          if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) return 0;
+          const u = (x - 4) / Math.max(1, w - 8);
+          if (y > h * 0.72 && (x % 3 === 0 || y % 3 === 0)) return 1;
+          if (u < 0.25) return 0;
+          if (u < 0.5) return 1;
+          if (u < 0.75) return 2;
+          return 3;
+        },
+      }),
+  },
 ];

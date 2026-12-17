@@ -294,12 +294,78 @@ export function computeStrobeKinematicsState(
   };
 }
 
+export type WaveformPhaseId = 'pre_pull' | 'dwell' | 'push' | 'brake' | 'ringdown';
+
+export interface WaveformPhaseBadgeLayout {
+  id: WaveformPhaseId;
+  startUs: number;
+  endUs: number;
+  x0: number;
+  x1: number;
+  anchorX: number;
+  labelX: number;
+}
+
+/**
+ * Computes pixel spans and guaranteed non-overlapping horizontal badge centers
+ * for all 5 piezo waveform phases (Pre-Pull, Dwell, Push, Brake, Ringdown).
+ */
+export function layoutWaveformPhaseBadges(
+  phases: Scale1AcousticsResult['waveformPhases'],
+  padL: number,
+  plotW: number,
+  maxT: number,
+  minGapPx = 48
+): WaveformPhaseBadgeLayout[] {
+  const safeMaxT = Math.max(1e-3, maxT);
+  const safePlotW = Math.max(60, plotW);
+  const intervals: { id: WaveformPhaseId; startUs: number; endUs: number }[] = [
+    { id: 'pre_pull', startUs: phases.prePullStartUs, endUs: phases.prePullEndUs },
+    { id: 'dwell', startUs: phases.prePullEndUs, endUs: phases.dwellEndUs },
+    { id: 'push', startUs: phases.dwellEndUs, endUs: phases.pushEndUs },
+    { id: 'brake', startUs: phases.pushEndUs, endUs: phases.brakeEndUs },
+    { id: 'ringdown', startUs: phases.brakeEndUs, endUs: phases.cycleEndUs },
+  ];
+
+  const halfPad = Math.min(safePlotW * 0.1, minGapPx * 0.5);
+  const effectiveGap = Math.min(minGapPx, (safePlotW - halfPad * 2) / Math.max(1, intervals.length - 1));
+  const out: WaveformPhaseBadgeLayout[] = intervals.map((item) => {
+    const x0 = padL + clamp(item.startUs / safeMaxT, 0, 1) * safePlotW;
+    const x1 = padL + clamp(item.endUs / safeMaxT, 0, 1) * safePlotW;
+    const anchorX = 0.5 * (x0 + x1);
+    return {
+      ...item,
+      x0,
+      x1,
+      anchorX,
+      labelX: clamp(anchorX, padL + halfPad, padL + safePlotW - halfPad),
+    };
+  });
+
+  for (let i = 1; i < out.length; i += 1) {
+    if (out[i].labelX < out[i - 1].labelX + effectiveGap) {
+      out[i].labelX = out[i - 1].labelX + effectiveGap;
+    }
+  }
+  const maxRight = padL + safePlotW - halfPad;
+  if (out.length > 0 && out[out.length - 1].labelX > maxRight) {
+    out[out.length - 1].labelX = maxRight;
+    for (let i = out.length - 2; i >= 0; i -= 1) {
+      if (out[i].labelX > out[i + 1].labelX - effectiveGap) {
+        out[i].labelX = out[i + 1].labelX - effectiveGap;
+      }
+    }
+  }
+  return out;
+}
+
 export interface OscilloscopeRenderParams {
   canvas: HTMLCanvasElement;
   pal: CanvasPalette;
   isLight: boolean;
   zh: boolean;
   trace: Scale1AcousticsResult['waveformTrace'];
+  waveformPhases?: Scale1AcousticsResult['waveformPhases'];
   dpd: number;
   driveVoltageV: number;
   thresholdVoltageV: number;
@@ -342,6 +408,7 @@ export function renderAcousticsOscilloscopeCanvas({
   isLight,
   zh,
   trace,
+  waveformPhases,
   dpd,
   driveVoltageV,
   thresholdVoltageV,
@@ -371,22 +438,23 @@ export function renderAcousticsOscilloscopeCanvas({
   ctx.fillRect(0, 0, w, h);
 
   const hasSyncBar = strobeTimeUs !== undefined;
-  const syncBarReserve = hasSyncBar ? 32 : 0;
-  const padL = 38;
+  const syncBarReserve = hasSyncBar ? 38 : 0;
+  const padL = 40;
   const padR = 12;
   const plotW = w - padL - padR;
-  const plotBottom = h - 20 - syncBarReserve;
+  const vTop = waveformPhases ? 39 : 22;
+  const plotBottom = h - 22 - syncBarReserve;
 
   ctx.strokeStyle = pal.grid;
   ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i += 1) {
     const gx = padL + (i / 4) * plotW;
     ctx.beginPath();
-    ctx.moveTo(gx, 16);
+    ctx.moveTo(gx, vTop - 2);
     ctx.lineTo(gx, plotBottom);
     ctx.stroke();
   }
-  for (let gy = 22; gy < plotBottom; gy += 26) {
+  for (let gy = vTop + 4; gy < plotBottom; gy += 26) {
     ctx.beginPath();
     ctx.moveTo(padL, gy);
     ctx.lineTo(w - padR, gy);
@@ -399,18 +467,111 @@ export function renderAcousticsOscilloscopeCanvas({
   }
 
   const maxT = trace[trace.length - 1].tUs;
-  const traceBlockH = plotBottom - 38;
-  const vTop = 22;
-  const vH = traceBlockH * 0.44;
-  const maxV = Math.max(34, driveVoltageV + 4);
-  const vZeroY = vTop + vH;
+
+  // Shaded 5-phase waveform bands & non-overlapping top phase badges
+  if (waveformPhases) {
+    const badgeW = clamp(plotW / 5.8, 42, 82);
+    const phaseLayouts = layoutWaveformPhaseBadges(
+      waveformPhases,
+      padL,
+      plotW,
+      maxT,
+      badgeW + 4
+    );
+    const phaseMeta: Record<
+      WaveformPhaseId,
+      { label: string; band: string; stroke: string }
+    > = {
+      pre_pull: {
+        label: zh ? '1吸墨' : 'Pre-Pull',
+        band: isLight ? 'rgba(54, 104, 99, 0.09)' : 'rgba(165, 209, 194, 0.09)',
+        stroke: pal.sageStroke,
+      },
+      dwell: {
+        label: zh ? '2驻留' : 'Dwell',
+        band: isLight ? 'rgba(81, 106, 116, 0.07)' : 'rgba(156, 187, 194, 0.07)',
+        stroke: pal.muted,
+      },
+      push: {
+        label: zh ? '3推墨' : 'Push',
+        band: isLight ? 'rgba(32, 91, 109, 0.11)' : 'rgba(139, 202, 200, 0.12)',
+        stroke: pal.driveStroke,
+      },
+      brake: {
+        label: zh ? '4尾刹' : 'Brake',
+        band: isLight ? 'rgba(139, 106, 78, 0.11)' : 'rgba(219, 185, 156, 0.12)',
+        stroke: pal.sandStroke,
+      },
+      ringdown: {
+        label: zh ? '5余振' : 'Ringdown',
+        band: isLight ? 'rgba(202, 220, 223, 0.16)' : 'rgba(41, 70, 82, 0.22)',
+        stroke: pal.muted,
+      },
+    };
+
+    const pillFill = isLight ? 'rgba(251, 253, 251, 0.92)' : 'rgba(15, 35, 43, 0.90)';
+    for (const item of phaseLayouts) {
+      const meta = phaseMeta[item.id];
+      const bw = Math.max(1, item.x1 - item.x0);
+      ctx.fillStyle = meta.band;
+      ctx.fillRect(item.x0, vTop, bw, plotBottom - vTop);
+
+      // Vertical phase boundary hairlines
+      ctx.strokeStyle = isLight ? 'rgba(25, 52, 62, 0.12)' : 'rgba(237, 246, 245, 0.11)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(item.x0, vTop);
+      ctx.lineTo(item.x0, plotBottom);
+      ctx.stroke();
+
+      // Leader line from badge down to phase span center
+      ctx.strokeStyle = meta.stroke;
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(item.labelX, 32.5);
+      ctx.lineTo(item.anchorX, vTop);
+      ctx.stroke();
+
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+      const tw = Math.min(badgeW, ctx.measureText(meta.label).width + 8);
+      const bx = clamp(item.labelX - tw * 0.5, padL, w - padR - tw);
+      drawRoundedPill(ctx, bx, 18.5, tw, 13.5, 3.5, pillFill, meta.stroke);
+      ctx.fillStyle = meta.stroke;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(meta.label, bx + tw * 0.5, 25.5, tw - 4);
+    }
+  }
+
+  const traceBlockH = plotBottom - vTop - 16;
+  const vH = traceBlockH * 0.48;
+  let minTraceV = -12;
+  let maxTraceV = driveVoltageV;
+  for (const pt of trace) {
+    if (pt.voltageV < minTraceV) minTraceV = pt.voltageV;
+    if (pt.voltageV > maxTraceV) maxTraceV = pt.voltageV;
+  }
+  const maxV = Math.max(28, maxTraceV + 3);
+  const minV = -Math.max(10, Math.abs(minTraceV) + 2.5);
+  const vSpan = Math.max(1e-3, maxV - minV);
+  const vToY = (v: number) => vTop + ((maxV - v) / vSpan) * vH;
+  const vZeroY = vToY(0);
+  const vBot = vTop + vH;
+
+  // 0V reference baseline
+  ctx.strokeStyle = pal.axis;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, vZeroY);
+  ctx.lineTo(w - padR, vZeroY);
+  ctx.stroke();
 
   // Threshold dashed guide
-  const vThY = vTop + vH * (1 - thresholdVoltageV / maxV);
+  const vThY = vToY(thresholdVoltageV);
   ctx.save();
   ctx.setLineDash([4, 3]);
   ctx.strokeStyle = pal.sandStroke;
-  ctx.lineWidth = 1.1;
+  ctx.lineWidth = 1.05;
   ctx.beginPath();
   ctx.moveTo(padL, vThY);
   ctx.lineTo(w - padR, vThY);
@@ -418,25 +579,25 @@ export function renderAcousticsOscilloscopeCanvas({
   ctx.restore();
 
   ctx.fillStyle = pal.sandStroke;
-  ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
+  ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
   ctx.textAlign = 'right';
   ctx.fillText(`V_th ${thresholdVoltageV.toFixed(0)}V`, w - padR - 3, vThY - 3);
 
-  // Soft translucent area under V(t)
-  const vFillGrad = ctx.createLinearGradient(0, vTop, 0, vZeroY);
+  // Soft translucent bipolar area relative to 0V
+  const vFillGrad = ctx.createLinearGradient(0, vTop, 0, vBot);
   vFillGrad.addColorStop(
     0,
     isLight ? 'rgba(32, 91, 109, 0.24)' : 'rgba(139, 202, 200, 0.26)'
   );
   vFillGrad.addColorStop(
     1,
-    isLight ? 'rgba(32, 91, 109, 0.02)' : 'rgba(139, 202, 200, 0.02)'
+    isLight ? 'rgba(139, 106, 78, 0.12)' : 'rgba(219, 185, 156, 0.14)'
   );
   ctx.beginPath();
   ctx.moveTo(padL, vZeroY);
   trace.forEach((pt) => {
     const x = padL + (pt.tUs / maxT) * plotW;
-    const y = vTop + vH * (1 - pt.voltageV / maxV);
+    const y = vToY(pt.voltageV);
     ctx.lineTo(x, y);
   });
   ctx.lineTo(padL + plotW, vZeroY);
@@ -444,7 +605,7 @@ export function renderAcousticsOscilloscopeCanvas({
   ctx.fillStyle = vFillGrad;
   ctx.fill();
 
-  // Crisp V(t) stroke
+  // Crisp bipolar V(t) stroke
   ctx.save();
   ctx.strokeStyle = pal.driveStroke;
   ctx.lineWidth = 2.0;
@@ -453,7 +614,7 @@ export function renderAcousticsOscilloscopeCanvas({
   ctx.beginPath();
   trace.forEach((pt, idx) => {
     const x = padL + (pt.tUs / maxT) * plotW;
-    const y = vTop + vH * (1 - pt.voltageV / maxV);
+    const y = vToY(pt.voltageV);
     if (idx === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   });
@@ -462,38 +623,39 @@ export function renderAcousticsOscilloscopeCanvas({
 
   ctx.textAlign = 'left';
   ctx.fillStyle = pal.driveStroke;
-  ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText(`V(t) PWL · ${dpd} dpd`, padL, 14);
+  ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
+  ctx.fillText(`V(t) 5-Phase · ${dpd} dpd`, padL, 11);
 
   if (tailBrakingFactor > 0.05) {
     const brakeText = zh
-      ? `尾制动 ${(tailBrakingFactor * 100).toFixed(0)}%`
+      ? `尾刹 ${(tailBrakingFactor * 100).toFixed(0)}%`
       : `Brake ${(tailBrakingFactor * 100).toFixed(0)}%`;
     const bw = ctx.measureText(brakeText).width + 10;
     drawRoundedPill(
       ctx,
       w - padR - bw,
-      3,
+      2,
       bw,
-      14,
+      13,
       4,
       pal.sageFill,
       pal.sageStroke
     );
     ctx.fillStyle = pal.sageStroke;
-    ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillText(brakeText, w - padR - bw + 5, 13);
+    ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(brakeText, w - padR - bw + 5, 11);
   }
 
   ctx.textAlign = 'right';
   ctx.fillStyle = pal.muted;
-  ctx.font = '9.5px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText(`${maxV.toFixed(0)}V`, padL - 4, vTop + 7);
-  ctx.fillText('0V', padL - 4, vZeroY);
+  ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
+  ctx.fillText(`+${maxV.toFixed(0)}V`, padL - 4, vTop + 6);
+  ctx.fillText('0V', padL - 4, vZeroY + 2);
+  ctx.fillText(`${minV.toFixed(0)}V`, padL - 4, vBot);
 
   // Lower Trace: 1D Cavity Pressure p(t)
-  const pTop = vZeroY + 20;
-  const pH = Math.max(40, plotBottom - pTop);
+  const pTop = vBot + 16;
+  const pH = Math.max(36, plotBottom - pTop);
   const pMid = pTop + pH * 0.5;
   let maxAbsP = 45;
   for (const pt of trace) {
@@ -539,13 +701,13 @@ export function renderAcousticsOscilloscopeCanvas({
 
   ctx.textAlign = 'left';
   ctx.fillStyle = pal.acousticStroke;
-  ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText('p(t) 1D ACOUSTIC [kPa]', padL, pTop - 5);
+  ctx.font = '600 9.5px ui-monospace, SFMono-Regular, monospace';
+  ctx.fillText('p(t) 1D ACOUSTIC [kPa]', padL, pTop - 4);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = pal.muted;
-  ctx.font = '9.5px ui-monospace, SFMono-Regular, monospace';
-  ctx.fillText(`+${maxAbsP.toFixed(0)}`, padL - 4, pTop + 7);
+  ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
+  ctx.fillText(`+${maxAbsP.toFixed(0)}`, padL - 4, pTop + 6);
   ctx.fillText(`-${maxAbsP.toFixed(0)}`, padL - 4, pTop + pH);
 
   ctx.textAlign = 'center';
@@ -553,7 +715,7 @@ export function renderAcousticsOscilloscopeCanvas({
     const tVal = (tick / 4) * maxT;
     const x = padL + (tick / 4) * plotW;
     const alignX = tick === 0 ? x + 10 : tick === 4 ? x - 12 : x;
-    ctx.fillText(`${tVal.toFixed(1)}µs`, alignX, plotBottom + 12);
+    ctx.fillText(`${tVal.toFixed(1)}µs`, alignX, plotBottom + 11);
   }
 
   // Synchronized Playhead on Trace + 0..99 µs Strobe Timeline Strip
@@ -564,7 +726,7 @@ export function renderAcousticsOscilloscopeCanvas({
 
     if (clampedStrobe <= maxT) {
       const playX = padL + (clampedStrobe / maxT) * plotW;
-      const vDotY = vTop + vH * (1 - sampled.voltageV / maxV);
+      const vDotY = vToY(sampled.voltageV);
       const pDotY = pMid - (sampled.cavityPressureKpa / maxAbsP) * (pH * 0.45);
 
       ctx.save();
@@ -572,7 +734,7 @@ export function renderAcousticsOscilloscopeCanvas({
       ctx.lineWidth = 1.6;
       ctx.setLineDash([4, 2]);
       ctx.beginPath();
-      ctx.moveTo(playX, 16);
+      ctx.moveTo(playX, vTop);
       ctx.lineTo(playX, plotBottom);
       ctx.stroke();
       ctx.restore();
@@ -592,10 +754,10 @@ export function renderAcousticsOscilloscopeCanvas({
       }
 
       const tag = `t=${clampedStrobe.toFixed(2)}µs · ${sampled.voltageV.toFixed(1)}V · ${sampled.cavityPressureKpa.toFixed(0)}kPa`;
-      ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
       const tw = ctx.measureText(tag).width + 10;
       const tx = clamp(playX + 6, padL + 4, w - padR - tw - 2);
-      drawRoundedPill(ctx, tx, vTop + 1, tw, 15, 4, pillFill, pal.alertStroke);
+      drawRoundedPill(ctx, tx, vTop + 2, tw, 14, 4, pillFill, pal.alertStroke);
       ctx.fillStyle = pal.ink;
       ctx.textAlign = 'left';
       ctx.fillText(tag, tx + 5, vTop + 11.5);
@@ -605,7 +767,7 @@ export function renderAcousticsOscilloscopeCanvas({
       ctx.lineWidth = 1.3;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.moveTo(padL + plotW, 18);
+      ctx.moveTo(padL + plotW, vTop);
       ctx.lineTo(padL + plotW, plotBottom);
       ctx.stroke();
       ctx.restore();
@@ -613,17 +775,17 @@ export function renderAcousticsOscilloscopeCanvas({
       const postTag = zh
         ? `t=${clampedStrobe.toFixed(1)}µs → 脉冲后飞行段`
         : `t=${clampedStrobe.toFixed(1)}µs → Post-Pulse Flight`;
-      ctx.font = '600 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, monospace';
       const tw = ctx.measureText(postTag).width + 12;
-      drawRoundedPill(ctx, w - padR - tw - 4, vTop + 1, tw, 15, 4, pillFill, pal.axis);
+      drawRoundedPill(ctx, w - padR - tw - 4, vTop + 2, tw, 14, 4, pillFill, pal.axis);
       ctx.fillStyle = pal.muted;
       ctx.textAlign = 'left';
       ctx.fillText(postTag, w - padR - tw + 2, vTop + 11.5);
     }
 
     // Bottom 0..99 us Synced Timeline Bar
-    const barY = h - 17;
-    const barH = 8;
+    const barY = h - 14;
+    const barH = 7;
     ctx.fillStyle = isLight ? 'rgba(202, 220, 223, 0.55)' : 'rgba(41, 70, 82, 0.72)';
     ctx.beginPath();
     ctx.roundRect(padL, barY, plotW, barH, 4);

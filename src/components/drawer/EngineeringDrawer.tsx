@@ -28,6 +28,7 @@ import { buildJettingJobExport } from '../../domains/index.ts';
 import { validateAndSanitizeImport } from '../../utils/complianceGuard.ts';
 import type { Language } from '../../utils/themeAndI18n.ts';
 import { SliderRow } from '../dock/SliderRow';
+import { BrandEmblem } from '../HeaderBar';
 import { resolveEncoderXdpiOptions } from './drawerHelpers';
 import type { EngineeringDrawerSection } from '../stages/Stage1Jetting';
 
@@ -1041,6 +1042,47 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
             )}
           </section>
         </div>
+
+        {/* Attribution & External Links Footer (moved from main page footer for one-screen workspace) */}
+        <footer
+          className="shrink-0 border-t px-4 py-2.5 text-[11px] flex flex-wrap items-center justify-between gap-2"
+          style={{
+            borderColor: 'var(--line)',
+            backgroundColor: 'var(--bg-alt)',
+            color: 'var(--muted)',
+          }}
+        >
+          <div className="inline-flex items-center gap-1.5">
+            <BrandEmblem size={16} />
+            <strong style={{ color: 'var(--ink)' }}>OpenJetTwin</strong>
+            <span>·</span>
+            <span>
+              {zh
+                ? '保持好奇，尊重证据。'
+                : 'Stay curious. Follow the evidence.'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+            <a
+              href="https://climbhilltmr.github.io/inkwave/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:underline"
+              style={{ color: 'var(--accent)' }}
+            >
+              InkWave ↗
+            </a>
+            <span>·</span>
+            <a
+              href="https://github.com/ClimbHillTmr/OpenJetTwin"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:underline"
+            >
+              OpenJetTwin Contributors (MIT) ↗
+            </a>
+          </div>
+        </footer>
       </aside>
     </div>
   );

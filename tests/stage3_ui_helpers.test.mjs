@@ -23,6 +23,15 @@ import {
   sampleMacroRainNozzleIndices,
 } from '../src/components/viewports/web3dStageHelpers.ts';
 import { resolveEncoderXdpiOptions } from '../src/components/drawer/drawerHelpers.ts';
+import {
+  computeWetVsPitchSummary,
+  formatLevelingTimeLabel,
+  LEVELING_LOG_SLIDER_MAX,
+  LEVELING_MAX_MS,
+  LEVELING_MILESTONES_MS,
+  logSliderPosToTMs,
+  tMsToLogSliderPos,
+} from '../src/components/stages/stage3TimelineHelpers.ts';
 
 const preset400 = JSON.parse(
   fs.readFileSync(
@@ -217,4 +226,35 @@ test('Macro Web3D droplet rain samples ALL physical nozzle rows (2-row 512 & 4-r
   assert.deepEqual(resolveEncoderXdpiOptions(2400), [2000, 2400, 2540, 5080]);
   assert.deepEqual(resolveEncoderXdpiOptions(4800), [2000, 2540, 4800, 5080]);
   assert.deepEqual(resolveEncoderXdpiOptions(7200), [2000, 2540, 5080, 7200]);
+});
+
+test('Phase 3C: Stage 3 log-time scrubber (0..600,000 ms) round-trips milestones monotonically & checks 2R vs a', () => {
+  assert.equal(LEVELING_MAX_MS, 600000);
+  assert.deepEqual(LEVELING_MILESTONES_MS, [0, 10, 100, 1000, 10000, 100000, 600000]);
+  assert.equal(tMsToLogSliderPos(0), 0);
+  assert.equal(tMsToLogSliderPos(LEVELING_MAX_MS), LEVELING_LOG_SLIDER_MAX);
+  assert.equal(tMsToLogSliderPos(Number.NaN), 0);
+  assert.equal(logSliderPosToTMs(-10), 0);
+  assert.equal(logSliderPosToTMs(9999), LEVELING_MAX_MS);
+
+  let prevPos = -1;
+  for (const ms of LEVELING_MILESTONES_MS) {
+    const pos = tMsToLogSliderPos(ms);
+    assert.ok(pos > prevPos, `Expected strictly increasing slider pos for ${ms} ms`);
+    prevPos = pos;
+    const rt = logSliderPosToTMs(pos);
+    assert.ok(Math.abs(rt - ms) <= Math.max(0.5, ms * 1e-4), `Round-trip mismatch at ${ms}: ${rt}`);
+  }
+
+  assert.equal(formatLevelingTimeLabel(0, false, true), '0 ms');
+  assert.equal(formatLevelingTimeLabel(1500, false, false), '1.50 s');
+  assert.equal(formatLevelingTimeLabel(600000, false, false), '600 s');
+  assert.equal(formatLevelingTimeLabel(100, true, true), '固干');
+
+  const under = computeWetVsPitchSummary(48, 85);
+  assert.equal(under.isUnderCoalesced, true);
+  assert.ok(under.ratio < 1);
+  const over = computeWetVsPitchSummary(110, 85);
+  assert.equal(over.isUnderCoalesced, false);
+  assert.ok(over.ratio > 1);
 });
