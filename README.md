@@ -12,7 +12,7 @@
 [![Physics: 7-Domain + Spectral Orchard](https://img.shields.io/badge/Physics-7--Domain%20%2B%20Orchard%20SI-emerald.svg)](docs/ARCHITECTURE_AND_PHYSICS_SPEC.md)
 [![Live Workbench](https://img.shields.io/badge/Live_Workbench-Web3D%2060%20FPS-205b6d?style=flat-square)](https://climbhilltmr.github.io/OpenJetTwin/)
 
-**[Live Interactive Workbench (60 FPS Web3D) ↗](https://climbhilltmr.github.io/OpenJetTwin/)** · **[Architecture & Physics Spec](docs/ARCHITECTURE_AND_PHYSICS_SPEC.md)** · **[Clean-Room Policy](SECURITY_AND_COMPLIANCE.md)** · **[Sister Tool: InkWave ↗](https://climbhilltmr.github.io/inkwave/)**
+**[Live Interactive Workbench (60 FPS Web3D) ↗](https://climbhilltmr.github.io/OpenJetTwin/)** · **[Architecture & Physics Spec](docs/ARCHITECTURE_AND_PHYSICS_SPEC.md)** · **[Literature Benchmarks](docs/LITERATURE_BENCHMARKS.md)** · **[Contributing](CONTRIBUTING.md)** · **[Clean-Room Policy](SECURITY_AND_COMPLIANCE.md)** · **[Sister Tool: InkWave ↗](https://climbhilltmr.github.io/inkwave/)**
 
 </div>
 
@@ -45,8 +45,8 @@ Across Inkjet Adaptive Planarization (IAP), UV Nanoimprint Lithography (UV-NIL),
 
 - **Pillar 01 · Jetting & Aerodynamic Landing Studio ([`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx))** — **5 stepped controls** (`Drive Voltage V` ±0.5 V, `Pulse Width t_p` ±10 ns with `t_ac` resonance snap, `1..6 dpd`, `Standoff Height H_0` 0.5–2.5 mm, `Scan Speed V_scan` 60–240 mm/s) + compact `μ / γ` mini-steppers & Fluidics drawer shortcut. Features a complete **5-phase drive waveform** (`1 Pre-Pull → 2 Dwell → 3 Push → 4 Tail Brake → 5 Ringdown`) + cavity pressure `p(t)` oscilloscope synced to the `0–99 µs` meniscus/ligament breakup strobe, a live **Standoff $H_0$ Aerodynamic Flight & Landing Canvas** ([`flightTrajectoryRenderer.ts`](src/components/viewports/flightTrajectoryRenderer.ts)) showing Couette shear arrows, curved main/satellite trajectories, and landing offset $\Delta x$, plus a compact Derby `(Re, We, Z)` window.
 - **Pillar 02 · Streamlined Swath Plan Studio ([`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx))** — Focused cleanly on **4 universal planning levers**: ① **Pattern** (`Uniform Rect`, `Hexagonal Lattice`, 3 built-in `.bmp` templates, or drag-and-drop `.BMP` dropzone), ② **Passes & Pitch** (`1P / 2P / 4P / 6P` + optional target pitch `a`), ③ **Dual-Row vs. Single-Row Collinear**, and ④ **ABC 3-Phase Channels** (`ABC Compensation`, `Phase-Isolated Firing`, & `A/B/C` nozzle coloring). Pairs the interactive Pass-by-Pass Swath Player with an inherited upstream summary card (`V_drop`, `a`, `Δt_pass`, predicted `h_wet`, `2R vs a` coalescence check) and inline `.bmp` histogram.
-- **Pillar 03 · Spreading, Coalescence & Thin-Film Leveling Lab ([`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx))** — **4 stepped controls** (`Substrate Preset`, `θ_c` 0.5°–32°, `φ_solid` 40%–100%, and **Log-Scale Leveling Timeline** `0ms / 10ms / 100ms / 1s / 10s / 100s / 600s / Dry` with Play/Pause, `0.5 / 0.8 / 1.6 mm` Patch FOV, optional `Coffee-Ring`, & `Multi-Pass Wet-on-Pinned` toggle). Uses a **one-screen 12-column side-by-side layout** across **3 complementary lenses**:
-  1. **`2D Film & Profile` (Default)**: Square colorblind-safe Teal–Amber–Ivory `128 × 128` height map $h(x,y,t)$ on the left (`7 cols`) paired side-by-side with the synchronized 1D cross-section profile `h(x)`, 2×3 metrology KPI grid (`2R vs a`, `Coal %`, `Ra`, `PV`, `Planarization %`, `Orchard τ / h_dry`), and impact-spreading / wet-on-pinned diagnostics on the right (`5 cols`).
+- **Pillar 03 · Spreading, Coalescence & Thin-Film Leveling Lab ([`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx), [`Stage3ControlRail.tsx`](src/components/stages/Stage3ControlRail.tsx), [`Stage3KpiGrid.tsx`](src/components/stages/Stage3KpiGrid.tsx))** — **4 stepped controls** (`Substrate Preset`, `θ_c` 0.5°–32°, `φ_solid` 40%–100%, and **Log-Scale Leveling Timeline** `0ms / 10ms / 100ms / 1s / 10s / 100s / 600s / Dry` with Play/Pause, `0.5 / 0.8 / 1.6 mm` Patch FOV, optional `Sequential Pass μ(φ)` Krieger–Dougherty stepping, `Coffee-Ring`, `Multi-Pass Wet-on-Pinned`, & **Pin Baseline A/B Diff**). Uses a **one-screen 12-column side-by-side layout** across **3 complementary lenses** plus one-click **URL Hash Recipe Sharing** (`#stage=...&r=...`) in `HeaderBar`:
+  1. **`2D Film & Profile` (Default)**: Square colorblind-safe Teal–Amber–Ivory `128 × 128` height map $h(x,y,t)$ on the left (`7 cols`) paired side-by-side with the synchronized 1D cross-section profile `h(x)` (with dashed `⋯ Base A` overlay when pinned), 2×3 metrology KPI grid (`2R vs a`, `Coal %`, `Ra`, `PV`, `Planarization %`, `Orchard τ / h_dry` with live $\Delta$ diffs), and impact-spreading / sequential viscosity diagnostics on the right (`5 cols`).
   2. **`Landing 6× Loupe` ([`Viewport3DotMatrix.tsx`](src/components/Viewport3DotMatrix.tsx))**: Sub-micron inspector with $V_x(x)$ stage-ramp velocity strip, `6×` caliper loupe (with dashed dry-film shrinkage rings & `.BMP` underlay), hover probe, and Anti-Moiré heatmap.
   3. **`Web3D Film & Rain`**: Two-scale 3D switcher between **`Micro Film (0.50 / 0.80 / 1.60 mm)`** ([`web3dMicroFilmFactory.ts`](src/components/viewports/web3dMicroFilmFactory.ts))—a live morphing `128 × 128` continuous liquid surface—and **`Macro Wafer & Gantry (10 mm)`** ([`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)) showing multi-row physical rails (`rows >= 1`), row-balanced falling droplet rain, bowed wafer, glowing ROI frame, and $\theta_c$-scaled landed spherical caps.
 - **`Upstream Context Chain Bar` ([`UpstreamContextBar.tsx`](src/components/stages/UpstreamContextBar.tsx)) & `Pipeline Overview` ([`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx))** — Always-visible 28 px causal inheritance bar linking Stage 1 → 2 → 3 live metrics (`V_drop`, `H_0`, `Δx`, `Lattice/Passes`, `2R vs a`, `τ`) plus a one-screen 3-column summary overview.
@@ -111,16 +111,60 @@ Detailed in [`SECURITY_AND_COMPLIANCE.md`](SECURITY_AND_COMPLIANCE.md) and [`doc
 
 ---
 
+### Headless Core SDK, Zero-Dependency CLI & Literature Benchmarks
+
+Beyond the browser workbench, `OpenJetTwin` exposes a pure Node/TypeScript headless solver (`src/core/index.ts`, zero React/DOM/Three.js dependencies) for batch DOE sweeps, CI regression checks, and optimization loops:
+
+```ts
+import fs from 'node:fs';
+import {
+  createHeadlessControlsFromPreset,
+  solveCoupledTwin,
+  evaluateLevelingAtTime,
+} from './src/core/index.ts';
+
+const preset = JSON.parse(fs.readFileSync('presets/generic_400npi_sharedwall_2pl.json', 'utf8'));
+const controls = createHeadlessControlsFromPreset(preset, 'hybrid_edge_lock');
+controls.passDepositionMode = 'sequential';
+controls.levelingViscosityModel = 'krieger_dougherty';
+
+const snapshot = solveCoupledTwin(preset, controls);
+const frame = evaluateLevelingAtTime(snapshot.levelingField, 1000);
+console.log(frame.roughnessRaNm, frame.planarizationRatioPct);
+```
+
+Run single evaluations or parameter sweeps directly from the zero-dependency CLI (`scripts/cli.mjs`):
+
+```bash
+# Single coupled solve + leveling readout (JSON)
+node scripts/cli.mjs run --preset presets/generic_400npi_sharedwall_2pl.json --mode sequential --time-ms 1000
+
+# 1D parameter sweep exported as CSV
+node scripts/cli.mjs sweep --preset presets/generic_400npi_sharedwall_2pl.json --param contactAngleDeg --values 2,5,10,18 --format csv
+```
+
+Reproducible analytical and semi-analytical benchmarks (`npm run bench:literature`, detailed in [`docs/LITERATURE_BENCHMARKS.md`](docs/LITERATURE_BENCHMARKS.md)):
+
+| Benchmark | Reference | Verified Accuracy |
+| :--- | :--- | :--- |
+| Printability $Z = 1/\mathrm{Oh}$ across 5 regimes | Derby (2010) | **0.00000%** max relative error |
+| 1D cosine-ripple capillary leveling ($0.25\tau$–$2.0\tau$) | Orchard (1962) | **0.1210%** max relative error |
+| 1D acoustic cavity optimal pulse width ($L/c$ peak tracking) | Bogy & Talke (1984) | **0.091%** max peak-tracking error |
+
+---
+
 ### Repository Structure
 
 ```text
 OpenJetTwin/
 ├── README.md                                 # Primary English documentation
 ├── README.zh-CN.md                           # Complete Simplified Chinese documentation
+├── CONTRIBUTING.md                           # Contribution & Clean-Room PR checklist
 ├── SECURITY_AND_COMPLIANCE.md                # Clean-Room & Zero-Fingerprint policy
 ├── public/brand-mark.svg                     # Shoreline mountain-wave vector brand mark
 ├── docs/
 │   ├── ARCHITECTURE_AND_PHYSICS_SPEC.md      # Seven-domain architecture, multi-scale SI ROM & spectral Orchard spec
+│   ├── LITERATURE_BENCHMARKS.md              # Reproducible Derby / Orchard / Bogy-Talke verification report
 │   └── SCHEMA_AND_INTEGRATION_GUIDE.md       # JSON Schema data contracts & 4-step calibration workflow
 ├── schemas/
 │   ├── printhead_preset.schema.json          # Vendor-neutral printhead, acoustics, fluid & TDM schema
@@ -129,7 +173,8 @@ OpenJetTwin/
 ├── examples/sample_hybrid_edge_lock_job.json # Reference 2-pass Hybrid Edge-Lock jetting job
 ├── local_profiles/                           # Git-ignored sandbox folder for offline local JSON inspection
 ├── src/
-│   ├── App.tsx                               # Causal 3-pillar stage router (#stage=jetting|plan|leveling|overview)
+│   ├── App.tsx                               # Causal 3-pillar stage router (#stage=...&r=...) & recipe URL hydration
+│   ├── core/index.ts                         # Pure Node/TS headless SDK (zero React/DOM/Three.js dependencies)
 │   ├── contracts/                            # Orthogonal TS contracts (printhead, substrate, bmp, stage, trigger, leveling, metrology)
 │   ├── domains/                              # Unidirectional DAG solvers (<= 15 ms full solve, <= 4 ms leveling scrub)
 │   │   ├── substrate/                        # Independent wetting, superspreading, dry-film pinning & wafer bow
@@ -138,21 +183,21 @@ OpenJetTwin/
 │   │   ├── stage/                            # Trapezoidal ramp V_x(x) trajectory L_acc & multi-row yaw attitude
 │   │   ├── trigger/                          # Configurable XDPI optical encoder PSO, TDM ceiling, Δx_row & flight feedforward
 │   │   ├── ballistics/                       # Coupled 2D Schiller-Naumann/Couette flight, stage-ramp sampling & splash merging
-│   │   ├── leveling/                         # Pure-TS Radix-2 2D DCT-II, Mundo/Pasandideh-Fard impact & Orchard leveling solver
+│   │   ├── leveling/                         # Radix-2 2D DCT-II, Mundo/Pasandideh-Fard impact, Orchard & sequential Krieger-Dougherty solver
 │   │   └── metrology/                        # Genuine dot-residual inversion (identifiability) & confocal prescription inverter
 │   ├── components/
-│   │   ├── HeaderBar.tsx                     # 44 px causal navigation bar, preset picker, Drawer toggle, Theme & EN/中
-│   │   ├── stages/                           # UpstreamContextBar, Stage1Jetting, Stage2Plan, Stage3Leveling, PipelineOverview & log-timeline helpers
+│   │   ├── HeaderBar.tsx                     # 44 px causal nav bar, preset picker, Share Recipe URL, Drawer, Theme & EN/中
+│   │   ├── stages/                           # UpstreamContextBar, Stage1..3 (ControlRail/KpiGrid), PipelineOverview & log-timeline helpers
 │   │   ├── drawer/                           # EngineeringDrawer (5 accordions) & drawerHelpers
 │   │   ├── dock/                             # StepperControl, stepperHelpers & SliderRow
-│   │   ├── viewports/                        # 2D Canvas (5-phase osc, flight/standoff H0, swath, film height, 6x loupe) & Web3D engines
+│   │   ├── viewports/                        # 2D Canvas (5-phase osc, flight/standoff H0, swath, film height + A/B diff, 6x loupe) & Web3D
 │   │   ├── Viewport2Web3D.tsx                # Macro Wafer & Gantry (10 mm) Three.js InstancedMesh viewport
 │   │   ├── Viewport3DotMatrix.tsx            # Landing 6x Loupe, stage ramp track & Moiré inspector
 │   │   └── ConfocalMetrologyModal.tsx        # Confocal measured-input 3-axis orthogonal inverter modal
 │   ├── presets/builtinPresets.ts             # Built-in academic preset registry & control-state factory
-│   └── utils/                                # Pure-TS 1..32-bit .bmp codec, Clean-Room JSON firewall & solar theme/i18n
-├── tests/                                    # Sequential Node deterministic physics, leveling, BMP, UI helper & firewall tests
-└── scripts/                                  # Hash-only compliance/doc-link auditor, metadata sync & GitHub Pages publisher
+│   └── utils/                                # 1..32-bit .bmp codec, URL recipe codec, Clean-Room firewall & solar theme/i18n
+├── tests/                                    # Sequential Node deterministic physics, leveling, SDK/CLI, BMP, URL codec & firewall tests
+└── scripts/                                  # Zero-dep CLI, literature benchmarks, compliance/doc-link auditor & Pages publisher
 ```
 
 ---
@@ -165,9 +210,10 @@ Requires `Node.js >= 20` (`Node.js 22 LTS` or newer recommended for native `--ex
 # 1. Install lean zero-Babel dependencies
 npm install
 
-# 2. Run typecheck, sequential physics/leveling/UI unit tests, and production bundle + compliance/link audit
+# 2. Run typecheck, unit tests, literature benchmarks, production bundle & compliance/link audit
 npx tsc -b
 npm test
+npm run bench:literature
 npm run build
 node scripts/audit_compliance.mjs --include-dist --check-git
 

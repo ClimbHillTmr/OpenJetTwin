@@ -1,7 +1,9 @@
 import React from 'react';
 import {
+  Check,
   ChevronRight,
   LayoutGrid,
+  Link2,
   Moon,
   SlidersHorizontal,
   Sun,
@@ -27,6 +29,8 @@ export interface HeaderBarProps {
   solarSummary: string;
   onToggleLanguage: () => void;
   onCycleTheme: () => void;
+  onCopyRecipeLink?: () => void;
+  recipeCopied?: boolean;
 }
 
 export const BrandEmblem: React.FC<{ size?: number }> = ({ size = 24 }) => (
@@ -72,6 +76,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   solarSummary,
   onToggleLanguage,
   onCycleTheme,
+  onCopyRecipeLink,
+  recipeCopied = false,
 }) => {
   const zh = lang === 'zh';
   const isDark = resolvedTheme === 'dark';
@@ -250,6 +256,29 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             />
           )}
         </button>
+
+        {onCopyRecipeLink && (
+          <button
+            type="button"
+            onClick={onCopyRecipeLink}
+            className="ojt-btn h-7 !px-2 !py-0 !text-[11px] font-medium"
+            title={
+              zh
+                ? '复制当前工艺配方链接（含参数哈希，可直接分享复现）'
+                : 'Copy shareable URL with current recipe parameters'
+            }
+            aria-label={zh ? '复制配方链接' : 'Copy recipe link'}
+          >
+            {recipeCopied ? (
+              <Check className="h-3 w-3" style={{ color: 'var(--sage)' }} />
+            ) : (
+              <Link2 className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+            )}
+            <span className="hidden lg:inline">
+              {recipeCopied ? (zh ? '已复制' : 'Copied') : zh ? '配方链接' : 'Share'}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"

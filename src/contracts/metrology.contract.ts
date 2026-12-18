@@ -202,6 +202,10 @@ export interface TwinControlState {
   targetMeanPitchUm?: number;
   /** Enables multi-pass inter-pass evaporation & pinning awareness in leveling (default true) */
   interPassPinningEnabled?: boolean;
+  /** Multi-pass leveling mode: 'simultaneous' (default) or 'sequential' (deposit -> evolve -> deposit) */
+  passDepositionMode?: import('./leveling.contract.ts').LevelingDepositionMode;
+  /** Leveling viscosity law: 'exponential' (default) or 'krieger_dougherty' concentration-dependent mu(phi) */
+  levelingViscosityModel?: import('./leveling.contract.ts').LevelingViscosityModel;
 }
 
 export interface CoupledTwinSnapshot {

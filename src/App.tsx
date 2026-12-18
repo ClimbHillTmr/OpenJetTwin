@@ -25,6 +25,10 @@ import type {
 import { solveCoupledTwin } from './domains/index.ts';
 import { BUILTIN_PRESETS, createControlsFromPreset } from './presets/builtinPresets';
 import {
+  decodeRecipePatchFromHash,
+  encodeRecipeToHash,
+} from './utils/recipeUrlCodec';
+import {
   computeSolarState,
   resolveThemeMode,
   type Language,
@@ -54,9 +58,21 @@ function parseStageFromHash(hash: string): ActiveStage {
 
 export default function App(): React.ReactElement {
   const [presets, setPresets] = useState<PrintheadPreset[]>(BUILTIN_PRESETS);
-  const [controls, setControls] = useState<TwinControlState>(() =>
-    createControlsFromPreset(BUILTIN_PRESETS[0], 'hybrid_edge_lock')
-  );
+  const [controls, setControls] = useState<TwinControlState>(() => {
+    const patch =
+      typeof window !== 'undefined'
+        ? decodeRecipePatchFromHash(window.location.hash)
+        : null;
+    const matchedPreset =
+      (patch?.presetId
+        ? BUILTIN_PRESETS.find((p) => p.preset_id === patch.presetId)
+        : undefined) ?? BUILTIN_PRESETS[0];
+    const base = createControlsFromPreset(
+      matchedPreset,
+      patch?.strategy ?? 'hybrid_edge_lock'
+    );
+    return patch ? { ...base, ...patch } : base;
+  });
 
   const [activeStage, setActiveStage] = useState<ActiveStage>(() =>
     typeof window !== 'undefined' ? parseStageFromHash(window.location.hash) : 'jetting'
@@ -78,16 +94,22 @@ export default function App(): React.ReactElement {
   const [drawerSectionRequest, setDrawerSectionRequest] =
     useState<DrawerSectionRequest | null>(null);
   const [confocalModalOpen, setConfocalModalOpen] = useState(false);
+  const [recipeCopied, setRecipeCopied] = useState(false);
 
-  // Sync URL hash routing (#stage=jetting|plan|leveling|overview)
+  // Sync URL hash routing (#stage=jetting|plan|leveling|overview) while preserving &r= recipe links
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const targetHash = `#stage=${activeStage}`;
-    if (window.location.hash !== targetHash) {
-      window.history.replaceState(null, '', targetHash);
+    const currentHash = window.location.hash;
+    if (!currentHash || parseStageFromHash(currentHash) !== activeStage) {
+      window.history.replaceState(null, '', `#stage=${activeStage}`);
     }
     const onHashChange = () => {
-      setActiveStage(parseStageFromHash(window.location.hash));
+      const nextStage = parseStageFromHash(window.location.hash);
+      setActiveStage(nextStage);
+      const patch = decodeRecipePatchFromHash(window.location.hash);
+      if (patch) {
+        setControls((prev) => ({ ...prev, ...patch }));
+      }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -244,6 +266,18 @@ export default function App(): React.ReactElement {
   const zh = lang === 'zh';
   const isNight = resolvedTheme === 'dark';
 
+  const handleCopyRecipeLink = () => {
+    if (typeof window === 'undefined') return;
+    const hash = encodeRecipeToHash(activeStage, controls);
+    window.history.replaceState(null, '', hash);
+    const fullUrl = window.location.href;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(fullUrl).catch(() => {});
+    }
+    setRecipeCopied(true);
+    window.setTimeout(() => setRecipeCopied(false), 2000);
+  };
+
   const warningList: string[] = [];
   if (rampWarn) warningList.push(zh ? '助跑侵入打印区' : 'Ramp intrusion');
   if (speedWarn) warningList.push(zh ? '超行频上限' : 'Freq limit exceeded');
@@ -274,6 +308,8 @@ export default function App(): React.ReactElement {
         solarSummary={solarSummary}
         onToggleLanguage={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
         onCycleTheme={handleCycleTheme}
+        onCopyRecipeLink={handleCopyRecipeLink}
+        recipeCopied={recipeCopied}
       />
 
       <UpstreamContextBar

@@ -20,6 +20,7 @@ export interface FilmMapPlotRect {
 
 export interface FilmRenderOptions {
   zh?: boolean;
+  baselineProfileNm?: Float32Array;
 }
 
 // Perceptually uniform, colorblind-safe Teal -> Seafoam -> Amber -> Ivory LUT
@@ -510,6 +511,8 @@ export function renderCrossSectionProfileCanvas(
   const ph = Math.max(40, h - padT - padB);
 
   const n = profile.coordUm.length;
+  const baseline = options?.baselineProfileNm;
+  const hasBaseline = Boolean(baseline && baseline.length === n);
   let maxValNm = 50;
   for (let i = 0; i < n; i += 1) {
     const a = profile.h0Nm[i];
@@ -518,6 +521,10 @@ export function renderCrossSectionProfileCanvas(
     if (Number.isFinite(a) && a > maxValNm) maxValNm = a;
     if (Number.isFinite(b) && b > maxValNm) maxValNm = b;
     if (Number.isFinite(c) && c > maxValNm) maxValNm = c;
+    if (hasBaseline && baseline) {
+      const d = baseline[i];
+      if (Number.isFinite(d) && d > maxValNm) maxValNm = d;
+    }
   }
   const yMaxNm = maxValNm * 1.15;
 
@@ -662,6 +669,23 @@ export function renderCrossSectionProfileCanvas(
     ctx.restore();
   }
 
+  // 4b. Optional pinned A/B baseline overlay
+  if (hasBaseline && baseline) {
+    ctx.save();
+    ctx.strokeStyle = isNight ? '#c084fc' : '#7c3aed';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([2.5, 3]);
+    ctx.beginPath();
+    for (let i = 0; i < n; i += 1) {
+      const x = toX(i);
+      const y = toY(baseline[i]);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // 5. Primary active curve h(x, t)
   ctx.save();
   ctx.strokeStyle = palette.driveStroke;
@@ -708,6 +732,13 @@ export function renderCrossSectionProfileCanvas(
   ctx.textAlign = 'right';
   let lx = padL + pw;
   const ly = padT - 12;
+
+  if (hasBaseline) {
+    const baseLbl = '⋯ Base A';
+    ctx.fillStyle = isNight ? '#c084fc' : '#7c3aed';
+    ctx.fillText(baseLbl, lx, ly);
+    lx -= ctx.measureText(baseLbl).width + 12;
+  }
 
   if (showDryOverlay) {
     const dryLbl = 'h_dry';

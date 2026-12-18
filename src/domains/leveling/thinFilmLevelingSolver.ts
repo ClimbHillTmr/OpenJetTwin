@@ -3,9 +3,12 @@ import type {
   EvaluateLevelingOptions,
   FilmRegime,
   LandedDropletPoint,
+  LevelingDepositionMode,
   LevelingFrameResult,
   LevelingPatchSizeMm,
   LevelingSpectralField,
+  LevelingViscosityModel,
+  PassLevelingStepSummary,
   PrintheadPreset,
   Scale1AcousticsResult,
   SubstrateFieldGeometry,
@@ -13,6 +16,10 @@ import type {
 } from '../../contracts/index.ts';
 import { clamp } from '../sharedPrimitives.ts';
 import { dct2d, idct2d } from './fft2d.ts';
+import {
+  computeConcentrationViscosityMpaS,
+  runSequentialMultiPassLeveling,
+} from './viscosityAndSequential.ts';
 
 const DEFAULT_GRID_N = 128;
 const DEFAULT_PIXELS = DEFAULT_GRID_N * DEFAULT_GRID_N;
@@ -47,6 +54,7 @@ interface RoiSoaWorkspace {
   rWetUm: Float64Array;
   volUm3: Float64Array;
   isSat: Uint8Array;
+  passIdx: Int32Array;
   parent: Int32Array;
   size: Int32Array;
   rootToCid: Int32Array;
@@ -63,6 +71,7 @@ function allocRoiWorkspace(cap: number): RoiSoaWorkspace {
     rWetUm: new Float64Array(cap),
     volUm3: new Float64Array(cap),
     isSat: new Uint8Array(cap),
+    passIdx: new Int32Array(cap),
     parent: new Int32Array(cap),
     size: new Int32Array(cap),
     rootToCid: new Int32Array(cap),
@@ -83,6 +92,7 @@ function growRoiWorkspace(oldWs: RoiSoaWorkspace, minCap: number): RoiSoaWorkspa
   nextWs.rWetUm.set(oldWs.rWetUm);
   nextWs.volUm3.set(oldWs.volUm3);
   nextWs.isSat.set(oldWs.isSat);
+  nextWs.passIdx.set(oldWs.passIdx);
   roiWs = nextWs;
   return nextWs;
 }
@@ -281,6 +291,10 @@ function finalizeSpectralFieldFromClusters(params: {
   meanWetDiameterUm: number;
   interPassDelayMs: number;
   interPassPinningLockRatio: number;
+  passDepositionMode?: LevelingDepositionMode;
+  viscosityModel?: LevelingViscosityModel;
+  effectiveViscosityMpaS?: number;
+  passEvolutionSummary?: PassLevelingStepSummary[];
 }): LevelingSpectralField {
   const {
     gridN,
@@ -302,6 +316,10 @@ function finalizeSpectralFieldFromClusters(params: {
     meanWetDiameterUm,
     interPassDelayMs,
     interPassPinningLockRatio,
+    passDepositionMode,
+    viscosityModel,
+    effectiveViscosityMpaS,
+    passEvolutionSummary,
   } = params;
 
   const totalPixels = gridN * gridN;
@@ -443,6 +461,10 @@ function finalizeSpectralFieldFromClusters(params: {
     clusterTargetSumNm,
     clusterIsCoalesced,
     clusterCount,
+    passDepositionMode,
+    viscosityModel,
+    effectiveViscosityMpaS: effectiveViscosityMpaS ?? muMpaS,
+    passEvolutionSummary,
   };
 }
 
@@ -803,6 +825,7 @@ export function buildLevelingSpectralField(
     ws.volUm3[m] = volPl * 1000;
     const satFlag = d.isSatellite ? 1 : 0;
     ws.isSat[m] = satFlag;
+    ws.passIdx[m] = d.passIndex;
     m += 1;
 
     allWetDiamSumUm += 2 * rWetUm;
@@ -879,11 +902,6 @@ export function buildLevelingSpectralField(
   }
 
   // Deposit volume-conserving spherical caps & bind each wetted pixel to its droplet cluster
-  const h0Nm = new Float32Array(totalPixels);
-  const pixelDotOwner =
-    totalPixels === DEFAULT_PIXELS ? SCRATCH_OWNER : new Int32Array(totalPixels);
-  pixelDotOwner.fill(-1);
-
   const stRow = totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_ROW : new Int32Array(totalPixels);
   const stCol = totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_COL : new Int32Array(totalPixels);
   const stWeight =
@@ -894,7 +912,11 @@ export function buildLevelingSpectralField(
   let cachedRsMinusH = 0;
   let cachedRSphere2 = 0;
 
-  for (let i = 0; i < m; i += 1) {
+  const depositSingleDrop = (
+    i: number,
+    hTarget: Float32Array,
+    ownerTarget: Int32Array
+  ): void => {
     const cx = roiCx[i];
     const cy = roiCy[i];
     const r = roiR[i];
@@ -957,26 +979,70 @@ export function buildLevelingSpectralField(
     }
 
     if (rawWeightSum <= 0) {
-      // Sub-pixel fallback to nearest cell center
       const nearCol = Math.floor((cx + halfPatchUm) * invDxUm);
       const nearRow = Math.floor((cy + halfPatchUm) * invDxUm);
       if (nearRow >= 0 && nearRow < gridN && nearCol >= 0 && nearCol < gridN) {
         const idx = nearRow * gridN + nearCol;
-        h0Nm[idx] += (vol * 1000) / dxAreaUm2;
-        const prev = pixelDotOwner[idx];
-        if (prev < 0) pixelDotOwner[idx] = i;
+        hTarget[idx] += (vol * 1000) / dxAreaUm2;
+        const prev = ownerTarget[idx];
+        if (prev < 0) ownerTarget[idx] = i;
         else unionRoots(parent, size, prev, i);
       }
-      continue;
+      return;
     }
 
     const scaleNm = (vol * 1000) / (rawWeightSum * dxAreaUm2);
     for (let k = 0; k < count; k += 1) {
       const idx = stRow[k] * gridN + stCol[k];
-      h0Nm[idx] += stWeight[k] * scaleNm;
-      const prev = pixelDotOwner[idx];
-      if (prev < 0) pixelDotOwner[idx] = i;
+      hTarget[idx] += stWeight[k] * scaleNm;
+      const prev = ownerTarget[idx];
+      if (prev < 0) ownerTarget[idx] = i;
       else unionRoots(parent, size, prev, i);
+    }
+  };
+
+  const passDepositionMode: LevelingDepositionMode =
+    controls.passDepositionMode ?? 'simultaneous';
+  const viscosityModel: LevelingViscosityModel =
+    controls.levelingViscosityModel ??
+    (passDepositionMode === 'sequential' ? 'krieger_dougherty' : 'exponential');
+
+  let h0Nm: Float32Array;
+  let pixelDotOwner: Int32Array;
+  let effectiveMuMpaS = muMpaS;
+  let effectiveLockRatio = interPassPinningLockRatio;
+  let passEvolutionSummary: PassLevelingStepSummary[] | undefined;
+
+  if (passDepositionMode === 'sequential' && resolvedPassCount > 1) {
+    const seq = runSequentialMultiPassLeveling({
+      gridN,
+      totalPixels,
+      k4Grid: getOrBuildK4Grid(gridN, resolvedPatchSizeMm),
+      gammaMnM,
+      mu0MpaS: muMpaS,
+      pinningHalfLifeMs,
+      nonVolatileSolidsRatio,
+      finalEvapLossRatio,
+      interPassDelayMs,
+      viscosityModel,
+      dropCount: m,
+      dropPassIndex: ws.passIdx,
+      depositSingleDrop,
+      findRoot: (x) => findRoot(parent, x),
+      getRootSize: (r) => size[r],
+    });
+    h0Nm = seq.h0Nm;
+    pixelDotOwner = seq.pixelDotOwner;
+    effectiveMuMpaS = seq.effectiveViscosityMpaS;
+    effectiveLockRatio = 0;
+    passEvolutionSummary = seq.passEvolutionSummary;
+  } else {
+    h0Nm = new Float32Array(totalPixels);
+    pixelDotOwner =
+      totalPixels === DEFAULT_PIXELS ? SCRATCH_OWNER : new Int32Array(totalPixels);
+    pixelDotOwner.fill(-1);
+    for (let i = 0; i < m; i += 1) {
+      depositSingleDrop(i, h0Nm, pixelDotOwner);
     }
   }
 
@@ -1041,7 +1107,7 @@ export function buildLevelingSpectralField(
     coalescedClusterCount,
     coalescenceConnectivityPct,
     gammaMnM,
-    muMpaS,
+    muMpaS: effectiveMuMpaS,
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
@@ -1049,7 +1115,11 @@ export function buildLevelingSpectralField(
     meanPitchUm,
     meanWetDiameterUm,
     interPassDelayMs,
-    interPassPinningLockRatio,
+    interPassPinningLockRatio: effectiveLockRatio,
+    passDepositionMode,
+    viscosityModel,
+    effectiveViscosityMpaS: effectiveMuMpaS,
+    passEvolutionSummary,
   });
 }
 
@@ -1108,13 +1178,26 @@ export function evaluateLevelingAtTime(
   ) {
     wetHeightNm.set(field.h0Nm);
   } else {
-    const tEffMs =
-      field.nonVolatileSolidsRatio >= 0.9999
+    const useKrieger =
+      field.viscosityModel === 'krieger_dougherty' &&
+      field.nonVolatileSolidsRatio < 0.9999 &&
+      Number.isFinite(safeTMs);
+    const tEffMs = useKrieger
+      ? safeTMs
+      : field.nonVolatileSolidsRatio >= 0.9999
         ? safeTMs
         : field.pinningHalfLifeMs *
           (1 - Math.exp(-safeTMs / Math.max(5, field.pinningHalfLifeMs)));
     const gammaSI = Math.max(1e-3, field.gammaMnM * 1e-3);
-    const muSI = Math.max(1e-4, field.muMpaS * 1e-3);
+    const evalMuMpaS = useKrieger
+      ? computeConcentrationViscosityMpaS(
+          field.muMpaS,
+          field.nonVolatileSolidsRatio,
+          1 - Math.exp(-(safeTMs * 0.5) / Math.max(5, field.pinningHalfLifeMs)),
+          field.finalEvapLossRatio
+        ).effectiveViscosityMpaS
+      : field.muMpaS;
+    const muSI = Math.max(1e-4, evalMuMpaS * 1e-3);
     const hRefSI = field.hRefNm * 1e-9;
     const mobilityFactor = clamp(1 - 0.85 * (field.interPassPinningLockRatio ?? 0), 0.05, 1.0);
     const bOrchard = ((gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI)) * mobilityFactor;

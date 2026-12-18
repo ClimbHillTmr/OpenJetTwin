@@ -30,6 +30,19 @@ export interface ImpactSpreadingDiagnostic {
   curve: ImpactSpreadingCurvePoint[];
 }
 
+export type LevelingDepositionMode = 'simultaneous' | 'sequential';
+
+export type LevelingViscosityModel = 'exponential' | 'krieger_dougherty';
+
+export interface PassLevelingStepSummary {
+  passIndex: number;
+  dropCount: number;
+  wetPvBeforeNm: number;
+  wetPvAfterNm: number;
+  effectiveViscosityMpaS: number;
+  solidsFraction: number;
+}
+
 export interface LevelingSpectralField {
   gridN: number;
   patchSizeMm: LevelingPatchSizeMm;
@@ -71,6 +84,14 @@ export interface LevelingSpectralField {
   /** Per-cluster coalescence flag (1 = multi-drop coalesced, 0 = isolated cap) */
   clusterIsCoalesced: Uint8Array;
   clusterCount: number;
+  /** Deposition coupling mode: simultaneous (default) vs sequential per-pass stepping */
+  passDepositionMode?: LevelingDepositionMode;
+  /** Evaporative viscosity law: exponential pinning vs Krieger-Dougherty concentration growth */
+  viscosityModel?: LevelingViscosityModel;
+  /** Effective dynamic viscosity after inter-pass evaporation [mPa·s] */
+  effectiveViscosityMpaS?: number;
+  /** Per-pass sequential deposition & inter-pass leveling telemetry */
+  passEvolutionSummary?: PassLevelingStepSummary[];
 }
 
 export interface EvaluateLevelingOptions {

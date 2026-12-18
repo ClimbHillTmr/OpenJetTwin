@@ -13,3 +13,8 @@ export {
   extractCrossSection,
   type LevelingBuildContext,
 } from './thinFilmLevelingSolver.ts';
+export {
+  computeConcentrationViscosityMpaS,
+  runSequentialMultiPassLeveling,
+  type ConcentrationViscosityResult,
+} from './viscosityAndSequential.ts';

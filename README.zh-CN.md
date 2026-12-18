@@ -12,7 +12,7 @@
 [![Physics: 7-Domain + Spectral Orchard](https://img.shields.io/badge/Physics-7--Domain%20%2B%20Orchard%20SI-emerald.svg)](docs/ARCHITECTURE_AND_PHYSICS_SPEC.md)
 [![Live Workbench](https://img.shields.io/badge/Live_Workbench-Web3D%2060%20FPS-205b6d?style=flat-square)](https://climbhilltmr.github.io/OpenJetTwin/)
 
-**[打开在线 60 FPS Web3D 工作台 ↗](https://climbhilltmr.github.io/OpenJetTwin/)** · **[七域物理与流平规范](docs/ARCHITECTURE_AND_PHYSICS_SPEC.md)** · **[Clean-Room 合规边界](SECURITY_AND_COMPLIANCE.md)** · **[姊妹工具：InkWave 单通道波形台 ↗](https://climbhilltmr.github.io/inkwave/)**
+**[打开在线 60 FPS Web3D 工作台 ↗](https://climbhilltmr.github.io/OpenJetTwin/)** · **[七域物理与流平规范](docs/ARCHITECTURE_AND_PHYSICS_SPEC.md)** · **[文献基准验证](docs/LITERATURE_BENCHMARKS.md)** · **[贡献指南](CONTRIBUTING.md)** · **[Clean-Room 合规边界](SECURITY_AND_COMPLIANCE.md)** · **[姊妹工具：InkWave 单通道波形台 ↗](https://climbhilltmr.github.io/inkwave/)**
 
 </div>
 
@@ -45,8 +45,8 @@
 
 - **01 · 出墨与气动着陆工作室（[`Stage1Jetting.tsx`](src/components/stages/Stage1Jetting.tsx)）** — 左侧 **5 项工程步长控制**（驱动电压 $V$ ±0.5 V、主脉宽 $t_p$ ±10 ns + `t_ac` 共振锁、灰阶连打 `1..6 dpd`、工作距高度 $H_0$ `0.5–2.5 mm`、扫描速度 $V_{\text{scan}}$ `60–240 mm/s`）+ 紧凑 `μ / γ` 微调与流道快捷入口。主区一屏呈现**完整五段式压电波形**（`1 吸墨 → 2 驻留 → 3 推墨 → 4 尾刹 → 5 余振`）与声腔压力 `p(t)` 双轨示波器、联动 `0–99 µs` 弯月面断裂频闪仪、**实时工作距 $H_0$ 气动飞行与偏置着陆画布**（[`flightTrajectoryRenderer.ts`](src/components/viewports/flightTrajectoryRenderer.ts)，直观展示库埃特剪切气流、主/卫星滴弯曲弹道与着陆偏移 $\Delta x$）以及 Derby `(Re, We, Z)` 适印窗口。
 - **02 · 极简四要素打印方案工作室（[`Stage2Plan.tsx`](src/components/stages/Stage2Plan.tsx)）** — 剥离专用模板锁边冗余，纯聚焦 **4 项通用排程核心**：① **图案**（矩形均匀阵、六方密排 Hex、3 组内置 `.bmp` 模板及拖拽上传 `.BMP`）、② **打印趟数与点距**（`1P / 2P / 4P / 6P` 离散档位 + 可选目标点距 $a$）、③ **单排共线 / 两排交错**、④ **ABC 三相口**（三相时分补偿、同排相位隔离与 `A/B/C` 相位着色）。右侧并排呈现逐趟扫掠播放器与继承自阶段 1 的实时配方评估卡（`V_drop`、点距 $a$、趟间延迟 $\Delta t_{\text{pass}}$、预测湿膜 $h_{\text{wet}}$、`2R vs a` 并合预判与 `.bmp` 直方图）。
-- **03 · 铺展、并合与薄膜流平实验室（[`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx)）** — 左侧 **4 项工程步长控制**（基底表面预设、平衡接触角 $\theta_c$ `0.5°–32°`、非挥发固含量 $\phi_{\text{solid}}$ `40%–100%`、**对数里程碑流平时间轴** `0ms / 10ms / 100ms / 1s / 10s / 100s / 600s / 固干` + `Play/Pause` + `0.5 / 0.8 / 1.6 mm` 微距视野 + 可选`咖啡环`与`多趟趟间钉扎 Wet-on-Pinned`）。主视口采用**一屏 12 列并排结构**，支持三大观察透镜：
-  1. **`2D 膜厚与流平剖面`（默认）**：左侧 7 列呈色盲友好的 Teal–Amber–Ivory `128 × 128` 液膜厚度场 $h(x,y,t)$（带可拖拽 X/Y 剖线准星），右侧 5 列上下并排 1D 截面轮廓 `h_0(x) / h(x,t) / h_dry(x)`、2×3 计量卡片（`2R vs a`、`并合率`、`Ra`、`PV`、`流平率`、`Orchard τ / 干膜 h_dry`）及撞击铺展/趟间钉扎诊断。
+- **03 · 铺展、并合与薄膜流平实验室（[`Stage3Leveling.tsx`](src/components/stages/Stage3Leveling.tsx)、[`Stage3ControlRail.tsx`](src/components/stages/Stage3ControlRail.tsx)、[`Stage3KpiGrid.tsx`](src/components/stages/Stage3KpiGrid.tsx)）** — 左侧 **4 项工程步长控制**（基底表面预设、平衡接触角 $\theta_c$ `0.5°–32°`、非挥发固含量 $\phi_{\text{solid}}$ `40%–100%`、**对数里程碑流平时间轴** `0ms / 10ms / 100ms / 1s / 10s / 100s / 600s / 固干` + `Play/Pause` + `0.5 / 0.8 / 1.6 mm` 微距视野 + 可选`顺序多趟流平 μ(φ)` Krieger–Dougherty 浓缩增稠、`咖啡环`、`多趟趟间钉扎 Wet-on-Pinned` 及 **`固定基线 A/B`**）。主视口采用**一屏 12 列并排结构**，并支持顶栏一键复制 **URL 配方哈希链接**（`#stage=...&r=...`）：
+  1. **`2D 膜厚与流平剖面`（默认）**：左侧 7 列呈色盲友好的 Teal–Amber–Ivory `128 × 128` 液膜厚度场 $h(x,y,t)$（带可拖拽 X/Y 剖线准星），右侧 5 列上下并排 1D 截面轮廓 `h_0(x) / h(x,t) / h_dry(x)`（固定基线后叠加紫色虚线 `⋯ Base A`）、2×3 计量卡片（`2R vs a`、`并合率`、`Ra`、`PV`、`流平率`、`Orchard τ / 干膜 h_dry` 及实时 $\Delta$ 差值）与撞击铺展/顺序粘度诊断。
   2. **`落点微距 6× Loupe`（[`Viewport3DotMatrix.tsx`](src/components/Viewport3DotMatrix.tsx)）**：亚微米级着陆点阵显微镜，支持 $V_x(x)$ 助跑速度条、`6×` 双排/三相微距卡尺（含干膜内环虚线与 `BMP底图` 叠加）、单滴悬停探针与莫尔密度热图。
   3. **`Web3D 连续液膜与喷印仿真`**：双尺度 Web3D 切换器——默认**`微观连续液膜 (0.50 / 0.80 / 1.60 mm)`**（[`web3dMicroFilmFactory.ts`](src/components/viewports/web3dMicroFilmFactory.ts)），实时变形渲染 `128 × 128` 连续液面；一键切换至**`整机晶圆台架 (10 mm)`**（[`Viewport2Web3D.tsx`](src/components/Viewport2Web3D.tsx)），呈现多排真实孔轨（`rows >= 1`）、全排均衡液滴雨、晶圆弓曲、ROI 微距框及按 $\theta_c$ 缩放的球冠落点。
 - **常驻上游因果继承条（[`UpstreamContextBar.tsx`](src/components/stages/UpstreamContextBar.tsx)）与全链路总览（[`PipelineOverview.tsx`](src/components/stages/PipelineOverview.tsx)）** — 顶栏下方 `28 px` 因果链实时透传阶段 1→2→3 核心指标，点击胶囊一键跳转；`总览` 视图一屏呈现三列摘要卡片与实时缩略画布。
@@ -111,16 +111,60 @@ flowchart LR
 
 ---
 
+### 无头 Core SDK、零依赖 CLI 与可复现文献基准
+
+除浏览器交互工作台外，`OpenJetTwin` 提供零 React/DOM/Three.js 依赖的纯 Node/TypeScript 无头核心库（`src/core/index.ts`），可直接用于批量 DOE 扫描、CI 物理回归与工艺参数优化闭环：
+
+```ts
+import fs from 'node:fs';
+import {
+  createHeadlessControlsFromPreset,
+  solveCoupledTwin,
+  evaluateLevelingAtTime,
+} from './src/core/index.ts';
+
+const preset = JSON.parse(fs.readFileSync('presets/generic_400npi_sharedwall_2pl.json', 'utf8'));
+const controls = createHeadlessControlsFromPreset(preset, 'hybrid_edge_lock');
+controls.passDepositionMode = 'sequential';
+controls.levelingViscosityModel = 'krieger_dougherty';
+
+const snapshot = solveCoupledTwin(preset, controls);
+const frame = evaluateLevelingAtTime(snapshot.levelingField, 1000);
+console.log(frame.roughnessRaNm, frame.planarizationRatioPct);
+```
+
+通过零依赖命令行工具（`scripts/cli.mjs`）执行单次求解或参数扫描：
+
+```bash
+# 单次七域耦合与流平求解（输出 JSON）
+node scripts/cli.mjs run --preset presets/generic_400npi_sharedwall_2pl.json --mode sequential --time-ms 1000
+
+# 一维参数扫描（导出 CSV）
+node scripts/cli.mjs sweep --preset presets/generic_400npi_sharedwall_2pl.json --param contactAngleDeg --values 2,5,10,18 --format csv
+```
+
+可复现的经典解析与半解析文献基准（执行 `npm run bench:literature`，详见 [`docs/LITERATURE_BENCHMARKS.md`](docs/LITERATURE_BENCHMARKS.md)）：
+
+| 验证基准 | 对应学术文献 | 实测最大误差 |
+| :--- | :--- | :--- |
+| 5 区间适印性窗口 $Z = 1/\mathrm{Oh}$ | Derby (2010) | **0.00000%**（最大相对误差） |
+| 1D 余弦波纹毛细流平衰减（$0.25\tau$–$2.0\tau$） | Orchard (1962) | **0.1210%**（最大相对误差） |
+| 1D 声腔最佳脉宽 $L/c$ 峰值跟踪 | Bogy & Talke (1984) | **0.091%**（最大峰值跟踪误差） |
+
+---
+
 ### 项目目录结构
 
 ```text
 OpenJetTwin/
 ├── README.md                                 # 英文版主文档 (English Edition)
 ├── README.zh-CN.md                           # 简体中文完整文档 (Simplified Chinese Edition)
+├── CONTRIBUTING.md                           # 开源贡献指南与 Clean-Room PR 检查清单
 ├── SECURITY_AND_COMPLIANCE.md                # Clean-Room 开源与零设备指纹合规声明
 ├── public/brand-mark.svg                     # 海岸山形–声波矢量标识
 ├── docs/
 │   ├── ARCHITECTURE_AND_PHYSICS_SPEC.md      # 七域正交物理、二维弹道、点阵反演与谱 Orchard 流平规范
+│   ├── LITERATURE_BENCHMARKS.md              # 可复现 Derby / Orchard / Bogy-Talke 文献验证报告
 │   └── SCHEMA_AND_INTEGRATION_GUIDE.md       # JSON Schema 数据契约与四步闭环调机指南
 ├── schemas/
 │   ├── printhead_preset.schema.json          # 厂商中立喷头、声学、流体与 TDM 契约 Schema
@@ -129,7 +173,8 @@ OpenJetTwin/
 ├── examples/sample_hybrid_edge_lock_job.json # 分区锁边混合双趟与助跑参考工单
 ├── local_profiles/                           # Git 忽略的本地离线自定义 JSON 沙箱目录
 ├── src/
-│   ├── App.tsx                               # 三支柱因果路由壳层 (#stage=jetting|plan|leveling|overview)
+│   ├── App.tsx                               # 三支柱因果路由壳层 (#stage=...&r=...) 与 URL 配方自动恢复
+│   ├── core/index.ts                         # 纯 Node/TS 无头核心 SDK（零 React/DOM/Three.js 依赖）
 │   ├── contracts/                            # 正交 TypeScript 数据契约 (printhead, substrate, bmp, stage, trigger, leveling, metrology)
 │   ├── domains/                              # 单向 DAG 物理求解域 (全耦合 <= 15 ms，流平拖动 <= 4 ms)
 │   │   ├── substrate/                        # 独立基底润湿、亚度级超铺展、溶剂挥发与晶圆弓曲地形
@@ -138,21 +183,21 @@ OpenJetTwin/
 │   │   ├── stage/                            # 梯形助跑包络 V_x(x) 与多排刚体偏航投影
 │   │   ├── trigger/                          # 可配置 XDPI 光栅位置同步 PSO、TDM 上限与飞行前馈
 │   │   ├── ballistics/                       # 移动基底参考系二维 Schiller-Naumann/库埃特弹道与斜坡速度耦合
-│   │   ├── leveling/                         # 纯 TS 基-2 二维 DCT-II、Mundo/Pasandideh-Fard 撞击与 Orchard 流平求解器
+│   │   ├── leveling/                         # 基-2 二维 DCT-II、Mundo/Pasandideh-Fard 撞击、Orchard 与顺序 Krieger-Dougherty 流平
 │   │   └── metrology/                        # 非重言点阵残差统计反演 (可辨识度诊断) 与共聚焦逆向处方单
 │   ├── components/
-│   │   ├── HeaderBar.tsx                     # 44 px 因果阶段导航、预设选择器、工程抽屉入口、昼夜与中英切换
-│   │   ├── stages/                           # UpstreamContextBar, Stage1Jetting, Stage2Plan, Stage3Leveling, PipelineOverview 与对数时间轴辅助
+│   │   ├── HeaderBar.tsx                     # 44 px 因果导航、预设选择、配方链接分享、工程抽屉、昼夜与中英切换
+│   │   ├── stages/                           # UpstreamContextBar, Stage1..3 (ControlRail/KpiGrid), PipelineOverview 与对数时间轴辅助
 │   │   ├── drawer/                           # EngineeringDrawer (五组折叠辅控抽屉) 与 drawerHelpers
 │   │   ├── dock/                             # StepperControl 工程步长微调器、stepperHelpers 与 SliderRow
-│   │   ├── viewports/                        # 2D Canvas (五段波形/工作距飞行/扫掠/膜厚/6x卡尺) 与双尺度 Web3D 工厂
+│   │   ├── viewports/                        # 2D Canvas (五段波形/工作距飞行/扫掠/膜厚+A/B基线/6x卡尺) 与双尺度 Web3D
 │   │   ├── Viewport2Web3D.tsx                # 整机晶圆台架 (10 mm) Three.js InstancedMesh 视窗
 │   │   ├── Viewport3DotMatrix.tsx            # 落点微距 6x 卡尺、助跑速度条与莫尔密度视窗
 │   │   └── ConfocalMetrologyModal.tsx        # 共聚焦显微镜实测三轴正交调机处方单弹窗
 │   ├── presets/builtinPresets.ts             # 内置学术预设注册表与默认控制参数工厂
-│   └── utils/                                # 纯 TS 1..32-bit .bmp 编解码、Clean-Room 防火墙与太阳昼夜/双语词典
-├── tests/                                    # 串行执行确定性物理、谱流平、.bmp 仿真、UI 辅助与防火墙测试
-└── scripts/                                  # 零明文哈希合规审计器、元数据同步与静态发布脚本
+│   └── utils/                                # 1..32-bit .bmp 编解码、URL 配方编解码、Clean-Room 防火墙与太阳昼夜/双语词典
+├── tests/                                    # 串行执行确定性物理、谱流平、SDK/CLI、.bmp、URL 配方与防火墙测试
+└── scripts/                                  # 零依赖 CLI、文献基准验证、哈希合规/链接审计器与静态发布脚本
 ```
 
 ---
@@ -165,9 +210,10 @@ OpenJetTwin/
 # 1. 安装精简零 Babel 依赖
 npm install
 
-# 2. 执行 TypeScript 类型检查、串行全量物理/流平/UI 单元测试、生产打包与合规复检
+# 2. 执行 TypeScript 类型检查、单元测试、文献基准验证、生产打包与合规复检
 npx tsc -b
 npm test
+npm run bench:literature
 npm run build
 node scripts/audit_compliance.mjs --include-dist --check-git
 

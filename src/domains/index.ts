@@ -32,6 +32,7 @@ import {
 import {
   buildLevelingSpectralField,
   buildLevelingSpectralFieldFromHeightMap,
+  computeConcentrationViscosityMpaS,
   dct1d,
   dct2d,
   evaluateImpactSpreading,
@@ -40,6 +41,7 @@ import {
   fft1dRadix2,
   idct1d,
   idct2d,
+  runSequentialMultiPassLeveling,
 } from './leveling/index.ts';
 import {
   buildClosedLoopLockPatch,
@@ -109,6 +111,7 @@ export {
   compileBmpSwathPassPlan,
   compileSwathPassPlan,
   computeAcousticCoupling,
+  computeConcentrationViscosityMpaS,
   computeDerbyMaxWeber,
   computeSphericalCapFootprintUm,
   computeSphericalCapWetRadiusUm,
@@ -139,6 +142,7 @@ export {
   resolveEffectiveBmpPolarity,
   resolveEncoderAndTdmTiming,
   resolvePaletteDpd,
+  runSequentialMultiPassLeveling,
   sampleDropletFlightTrajectory,
   solveBallisticsWithDomains,
   solveConfocalInversion,
