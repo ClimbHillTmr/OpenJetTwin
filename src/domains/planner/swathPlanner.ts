@@ -23,6 +23,21 @@ export {
   nozzleIndexToNominalYMm,
 };
 
+function resolveHexPassOwner(rowIdx: number, colIdx: number, basePassCount: number): number {
+  if (basePassCount <= 1) return 0;
+  if (basePassCount === 2) return rowIdx & 1;
+  if (basePassCount === 4) {
+    const iHex = colIdx - (rowIdx >> 1);
+    return ((rowIdx & 1) << 1) | (iHex & 1);
+  }
+  if (basePassCount === 6) {
+    const iHex = colIdx - (rowIdx >> 1);
+    const iMod3 = ((iHex % 3) + 3) % 3;
+    return (rowIdx & 1) * 3 + iMod3;
+  }
+  return (((rowIdx * 2 + colIdx) % basePassCount) + basePassCount) % basePassCount;
+}
+
 /**
  * Domain 02 (`domains/planner`): Multi-Pass Swath & Grid Compiler.
  * Decouples Multi-Row Interleaved (native NPI, 1x passes) vs Single-Row Collinear (1/rows NPI, rows*x interleaved passes),
@@ -194,11 +209,17 @@ export function compileSwathPassPlan(
     const dirSign: 1 | -1 = p % 2 === 0 ? 1 : -1;
     const direction: '+X' | '-X' = dirSign > 0 ? '+X' : '-X';
 
-    const subpixelShiftUm = controls.moireFreeStepping
-      ? ((logicalPass * GOLDEN_RATIO_CONJUGATE) % 1) * imperialPitchUm
-      : Math.round((logicalPass * imperialPitchUm) / (basePassCount * 10)) * 10;
+    const subpixelShiftUm =
+      latticeMode === 'hex'
+        ? 0
+        : controls.moireFreeStepping
+          ? ((logicalPass * GOLDEN_RATIO_CONJUGATE) % 1) * imperialPitchUm
+          : Math.round((logicalPass * imperialPitchUm) / (basePassCount * 10)) * 10;
 
-    const xShiftPassMm = (logicalPass / basePassCount) * effectiveColSpacingMm * 0.5;
+    const xShiftPassMm =
+      latticeMode === 'hex'
+        ? 0
+        : (logicalPass / basePassCount) * effectiveColSpacingMm * 0.5;
 
     passes.push({
       passIndex: p,
@@ -218,6 +239,36 @@ export function compileSwathPassPlan(
     inDeepTrench: boolean,
     distToKeepoutUm: number
   ): number => {
+    if (latticeMode === 'hex') {
+      const ownerPass = resolveHexPassOwner(rowIdx, colIdx, basePassCount);
+      if (logicalPass !== ownerPass) return 0;
+      if (controls.strategy === 'fine_multipass') {
+        if (distToKeepoutUm < 28) return 0;
+        if (inDeepTrench) return 1;
+        return (colIdx + rowIdx) % 2 === 0 ? 1 : 0;
+      }
+      if (controls.strategy === 'fast_singlepass') {
+        const fillDpd = Math.min(maxAllowedDpd, Math.max(3, clampedTargetDpd));
+        return inDeepTrench ? fillDpd : (colIdx + rowIdx) % 2 === 0 ? fillDpd : 0;
+      }
+      if (controls.strategy === 'hybrid_edge_lock') {
+        if (distToKeepoutUm < 30) return 0;
+        if (!inDeepTrench) {
+          return (colIdx + rowIdx) % 2 === 0 ? 1 : 0;
+        }
+        if (distToKeepoutUm < 120) {
+          return 1;
+        }
+        return Math.min(maxAllowedDpd, Math.max(3, clampedTargetDpd));
+      }
+      if (distToKeepoutUm < 22) return 0;
+      return inDeepTrench
+        ? clampedTargetDpd
+        : (colIdx + rowIdx) % 2 === 0
+          ? Math.max(1, clampedTargetDpd - 1)
+          : 0;
+    }
+
     if (controls.strategy === 'fine_multipass') {
       if (distToKeepoutUm < 28) return 0;
       if (inDeepTrench) return 1;

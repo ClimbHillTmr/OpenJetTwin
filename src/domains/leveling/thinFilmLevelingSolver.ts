@@ -24,7 +24,7 @@ export interface LevelingBuildContext {
   meanWetDiameterUm?: number;
 }
 
-// Pre-allocated scratch buffers for N=128 zero-allocation scrubbing
+// Pre-allocated scratch buffers for N=128 zero-allocation scrubbing & spectral build
 const SCRATCH_SPEC = new Float64Array(DEFAULT_PIXELS);
 const SCRATCH_FIELD = new Float64Array(DEFAULT_PIXELS);
 const SCRATCH_GRAD = new Float32Array(DEFAULT_PIXELS);
@@ -34,6 +34,84 @@ const SCRATCH_ST_COL = new Int32Array(DEFAULT_PIXELS);
 const SCRATCH_ST_WEIGHT = new Float64Array(DEFAULT_PIXELS);
 const SCRATCH_OWNER = new Int32Array(DEFAULT_PIXELS);
 const K4_GRID_CACHE = new Map<string, Float64Array>();
+
+const GRID_HASH_SLOTS = 2048;
+const GRID_HASH_MASK = GRID_HASH_SLOTS - 1;
+const SCRATCH_HASH_HEAD = new Int32Array(GRID_HASH_SLOTS);
+let scratchDx2Row = new Float64Array(512);
+
+interface RoiSoaWorkspace {
+  cap: number;
+  cxUm: Float64Array;
+  cyUm: Float64Array;
+  rWetUm: Float64Array;
+  volUm3: Float64Array;
+  isSat: Uint8Array;
+  parent: Int32Array;
+  size: Int32Array;
+  rootToCid: Int32Array;
+  srcIndices: Int32Array;
+  dotCellKey: Int32Array;
+  hashNext: Int32Array;
+}
+
+function allocRoiWorkspace(cap: number): RoiSoaWorkspace {
+  return {
+    cap,
+    cxUm: new Float64Array(cap),
+    cyUm: new Float64Array(cap),
+    rWetUm: new Float64Array(cap),
+    volUm3: new Float64Array(cap),
+    isSat: new Uint8Array(cap),
+    parent: new Int32Array(cap),
+    size: new Int32Array(cap),
+    rootToCid: new Int32Array(cap),
+    srcIndices: new Int32Array(cap),
+    dotCellKey: new Int32Array(cap),
+    hashNext: new Int32Array(cap),
+  };
+}
+
+let roiWs: RoiSoaWorkspace = allocRoiWorkspace(4096);
+
+function growRoiWorkspace(oldWs: RoiSoaWorkspace, minCap: number): RoiSoaWorkspace {
+  let nextCap = oldWs.cap * 2;
+  while (nextCap < minCap) nextCap *= 2;
+  const nextWs = allocRoiWorkspace(nextCap);
+  nextWs.cxUm.set(oldWs.cxUm);
+  nextWs.cyUm.set(oldWs.cyUm);
+  nextWs.rWetUm.set(oldWs.rWetUm);
+  nextWs.volUm3.set(oldWs.volUm3);
+  nextWs.isSat.set(oldWs.isSat);
+  roiWs = nextWs;
+  return nextWs;
+}
+
+function countDistinctPassesFast(dots: readonly LandedDropletPoint[]): number {
+  const len = dots.length;
+  if (len === 0) return 1;
+  let prevPass = -999999;
+  let lowMask = 0;
+  let highSet: Set<number> | null = null;
+  for (let i = 0; i < len; i += 1) {
+    const p = dots[i].passIndex;
+    if (p === prevPass) continue;
+    prevPass = p;
+    if (p >= 0 && p < 31) {
+      lowMask |= 1 << p;
+    } else {
+      if (!highSet) highSet = new Set<number>();
+      highSet.add(p);
+    }
+  }
+  let count = highSet ? highSet.size : 0;
+  let m = lowMask;
+  while (m !== 0) {
+    m &= m - 1;
+    count += 1;
+  }
+  return count > 0 ? count : 1;
+}
 
 function getOrBuildK4Grid(gridN: number, patchSizeMm: LevelingPatchSizeMm): Float64Array {
   const key = `${gridN}:${patchSizeMm}`;
@@ -508,28 +586,24 @@ export function buildLevelingSpectralFieldFromHeightMap(
   });
 }
 
-interface RoiDot {
-  cxUm: number;
-  cyUm: number;
-  rWetUm: number;
-  volUm3: number;
-  isSatellite: boolean;
-}
-
-function measureRoiMeanPitchUm(
-  roiDots: readonly RoiDot[],
+function measureRoiMeanPitchUmSoa(
+  ws: RoiSoaWorkspace,
+  m: number,
+  mainCount: number,
   halfPatchUm: number,
   fallbackPitchUm: number
 ): number {
-  const mainIndices: number[] = [];
-  for (let i = 0; i < roiDots.length; i += 1) {
-    if (!roiDots[i].isSatellite) mainIndices.push(i);
+  const { cxUm, cyUm, isSat, srcIndices, dotCellKey, hashNext } = ws;
+  let n = 0;
+  if (mainCount >= 2) {
+    for (let i = 0; i < m; i += 1) {
+      if (isSat[i] === 0) srcIndices[n++] = i;
+    }
+  } else {
+    for (let i = 0; i < m; i += 1) {
+      srcIndices[n++] = i;
+    }
   }
-  const sourceIndices =
-    mainIndices.length >= 2
-      ? mainIndices
-      : roiDots.map((_, idx) => idx);
-  const n = sourceIndices.length;
   if (n < 2) return fallbackPitchUm;
 
   const minDistSqThreshold = 4.0; // ignore coincident multi-pass stack repeats (< 2 um)
@@ -538,13 +612,15 @@ function measureRoiMeanPitchUm(
 
   if (n <= 80) {
     for (let i = 0; i < n; i += 1) {
-      const a = roiDots[sourceIndices[i]];
+      const idxA = srcIndices[i];
+      const ax = cxUm[idxA];
+      const ay = cyUm[idxA];
       let bestSq = Infinity;
       for (let j = 0; j < n; j += 1) {
         if (i === j) continue;
-        const b = roiDots[sourceIndices[j]];
-        const dx = a.cxUm - b.cxUm;
-        const dy = a.cyUm - b.cyUm;
+        const idxB = srcIndices[j];
+        const dx = ax - cxUm[idxB];
+        const dy = ay - cyUm[idxB];
         const d2 = dx * dx + dy * dy;
         if (d2 > minDistSqThreshold && d2 < bestSq) bestSq = d2;
       }
@@ -557,35 +633,40 @@ function measureRoiMeanPitchUm(
   }
 
   const patchSpanUm = 2 * halfPatchUm;
-  const estCellUm = clamp((patchSpanUm / Math.sqrt(n)) * 1.8, 35, 180);
-  const pitchBuckets = new Map<number, number[]>();
+  const invCell = 1 / clamp((patchSpanUm / Math.sqrt(n)) * 1.8, 35, 180);
   const hashOff = 2048;
+  SCRATCH_HASH_HEAD.fill(-1);
+
   for (let i = 0; i < n; i += 1) {
-    const dot = roiDots[sourceIndices[i]];
-    const gx = Math.floor((dot.cxUm + halfPatchUm) / estCellUm) + hashOff;
-    const gy = Math.floor((dot.cyUm + halfPatchUm) / estCellUm) + hashOff;
+    const idx = srcIndices[i];
+    const gx = Math.floor((cxUm[idx] + halfPatchUm) * invCell) + hashOff;
+    const gy = Math.floor((cyUm[idx] + halfPatchUm) * invCell) + hashOff;
     const key = gx * 8192 + gy;
-    const bucket = pitchBuckets.get(key);
-    if (bucket) bucket.push(sourceIndices[i]);
-    else pitchBuckets.set(key, [sourceIndices[i]]);
+    const slot = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663)) & GRID_HASH_MASK;
+    dotCellKey[idx] = key;
+    hashNext[idx] = SCRATCH_HASH_HEAD[slot];
+    SCRATCH_HASH_HEAD[slot] = idx;
   }
 
   for (let i = 0; i < n; i += 1) {
-    const idxA = sourceIndices[i];
-    const a = roiDots[idxA];
-    const gx = Math.floor((a.cxUm + halfPatchUm) / estCellUm) + hashOff;
-    const gy = Math.floor((a.cyUm + halfPatchUm) / estCellUm) + hashOff;
+    const idxA = srcIndices[i];
+    const ax = cxUm[idxA];
+    const ay = cyUm[idxA];
+    const gx = Math.floor((ax + halfPatchUm) * invCell) + hashOff;
+    const gy = Math.floor((ay + halfPatchUm) * invCell) + hashOff;
     let bestSq = Infinity;
     for (let dx = -1; dx <= 1; dx += 1) {
+      const ngx = gx + dx;
+      const gxHash = Math.imul(ngx, 73856093);
+      const keyBase = ngx * 8192;
       for (let dy = -1; dy <= 1; dy += 1) {
-        const bucket = pitchBuckets.get((gx + dx) * 8192 + (gy + dy));
-        if (!bucket) continue;
-        for (let b = 0; b < bucket.length; b += 1) {
-          const idxB = bucket[b];
-          if (idxB === idxA) continue;
-          const bDot = roiDots[idxB];
-          const ddx = a.cxUm - bDot.cxUm;
-          const ddy = a.cyUm - bDot.cyUm;
+        const ngy = gy + dy;
+        const targetKey = keyBase + ngy;
+        const slot = (gxHash ^ Math.imul(ngy, 19349663)) & GRID_HASH_MASK;
+        for (let idxB = SCRATCH_HASH_HEAD[slot]; idxB !== -1; idxB = hashNext[idxB]) {
+          if (idxB === idxA || dotCellKey[idxB] !== targetKey) continue;
+          const ddx = ax - cxUm[idxB];
+          const ddy = ay - cyUm[idxB];
           const d2 = ddx * ddx + ddy * ddy;
           if (d2 > minDistSqThreshold && d2 < bestSq) bestSq = d2;
         }
@@ -618,6 +699,7 @@ export function buildLevelingSpectralField(
   const resolvedPatchSizeMm: LevelingPatchSizeMm =
     patchSizeMm ?? controls.levelingPatchSizeMm ?? 0.8;
   const dxUm = (resolvedPatchSizeMm * 1000) / gridN;
+  const invDxUm = 1 / dxUm;
   const dxAreaUm2 = dxUm * dxUm;
   const halfPatchUm = resolvedPatchSizeMm * 500;
 
@@ -643,8 +725,7 @@ export function buildLevelingSpectralField(
     context?.passCount ??
     Math.max(
       1,
-      controls.passCountOverride ??
-        (dots.length > 0 ? new Set(dots.map((d) => d.passIndex)).size : 1)
+      controls.passCountOverride ?? countDistinctPassesFast(dots)
     );
   const interPassDelayMs =
     context?.interPassDelayMs ??
@@ -686,20 +767,22 @@ export function buildLevelingSpectralField(
     );
   }
 
-  const roiDots: RoiDot[] = [];
+  let ws = roiWs;
+  let m = 0;
   let maxRWetUm = 1;
   let mainWetDiamSumUm = 0;
   let mainWetCount = 0;
   let allWetDiamSumUm = 0;
   for (let i = 0; i < dots.length; i += 1) {
     const d = dots[i];
-    if (!Number.isFinite(d.volumePl) || d.volumePl <= 1e-5) continue;
+    const volPl = d.volumePl;
+    if (!(volPl > 1e-5)) continue;
     const rWetUm =
       d.footprintRadiusUm > 0.1
         ? d.footprintRadiusUm
-        : substrate.evaluateDropletWetting(d.volumePl, { activeConcurrencyRatio })
+        : substrate.evaluateDropletWetting(volPl, { activeConcurrencyRatio })
             .wetFootprintRadiusUm;
-    if (!Number.isFinite(rWetUm) || rWetUm <= 0.1) continue;
+    if (!(rWetUm > 0.1)) continue;
     const cxUm = d.xMm * 1000;
     const cyUm = d.yMm * 1000;
     if (!Number.isFinite(cxUm) || !Number.isFinite(cyUm)) continue;
@@ -711,22 +794,25 @@ export function buildLevelingSpectralField(
     ) {
       continue;
     }
-    roiDots.push({
-      cxUm,
-      cyUm,
-      rWetUm,
-      volUm3: d.volumePl * 1000,
-      isSatellite: Boolean(d.isSatellite),
-    });
+    if (m >= ws.cap) {
+      ws = growRoiWorkspace(ws, m + 1);
+    }
+    ws.cxUm[m] = cxUm;
+    ws.cyUm[m] = cyUm;
+    ws.rWetUm[m] = rWetUm;
+    ws.volUm3[m] = volPl * 1000;
+    const satFlag = d.isSatellite ? 1 : 0;
+    ws.isSat[m] = satFlag;
+    m += 1;
+
     allWetDiamSumUm += 2 * rWetUm;
-    if (!d.isSatellite) {
+    if (satFlag === 0) {
       mainWetDiamSumUm += 2 * rWetUm;
       mainWetCount += 1;
     }
     if (rWetUm > maxRWetUm) maxRWetUm = rWetUm;
   }
 
-  const m = roiDots.length;
   if (m === 0) {
     return buildEmptySpectralField(
       resolvedPatchSizeMm,
@@ -743,43 +829,47 @@ export function buildLevelingSpectralField(
     );
   }
 
-  // O(M) spatial-hash Union-Find over geometric droplet footprint overlap (r_i + r_j)
-  const parent = new Int32Array(m);
-  const size = new Int32Array(m);
+  // O(M) zero-allocation spatial-hash Union-Find over geometric droplet footprint overlap (r_i + r_j)
+  const { cxUm: roiCx, cyUm: roiCy, rWetUm: roiR, volUm3: roiVol, parent, size, rootToCid, dotCellKey, hashNext } = ws;
   for (let i = 0; i < m; i += 1) {
     parent[i] = i;
     size[i] = 1;
+    rootToCid[i] = 0;
   }
 
-  const cellSizeUm = Math.max(10, 2 * maxRWetUm);
-  const buckets = new Map<number, number[]>();
+  const invUnionCell = 1 / Math.max(10, 2 * maxRWetUm);
   const hashOffset = 2048;
+  SCRATCH_HASH_HEAD.fill(-1);
   for (let i = 0; i < m; i += 1) {
-    const dot = roiDots[i];
-    const gx = Math.floor((dot.cxUm + halfPatchUm) / cellSizeUm) + hashOffset;
-    const gy = Math.floor((dot.cyUm + halfPatchUm) / cellSizeUm) + hashOffset;
+    const gx = Math.floor((roiCx[i] + halfPatchUm) * invUnionCell) + hashOffset;
+    const gy = Math.floor((roiCy[i] + halfPatchUm) * invUnionCell) + hashOffset;
     const key = gx * 8192 + gy;
-    const bucket = buckets.get(key);
-    if (bucket) bucket.push(i);
-    else buckets.set(key, [i]);
+    const slot = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663)) & GRID_HASH_MASK;
+    dotCellKey[i] = key;
+    hashNext[i] = SCRATCH_HASH_HEAD[slot];
+    SCRATCH_HASH_HEAD[slot] = i;
   }
 
   for (let i = 0; i < m; i += 1) {
-    const a = roiDots[i];
-    const gx = Math.floor((a.cxUm + halfPatchUm) / cellSizeUm) + hashOffset;
-    const gy = Math.floor((a.cyUm + halfPatchUm) / cellSizeUm) + hashOffset;
+    const ax = roiCx[i];
+    const ay = roiCy[i];
+    const ar = roiR[i];
+    const gx = Math.floor((ax + halfPatchUm) * invUnionCell) + hashOffset;
+    const gy = Math.floor((ay + halfPatchUm) * invUnionCell) + hashOffset;
 
     for (let dx = -1; dx <= 1; dx += 1) {
+      const ngx = gx + dx;
+      const gxHash = Math.imul(ngx, 73856093);
+      const keyBase = ngx * 8192;
       for (let dy = -1; dy <= 1; dy += 1) {
-        const bucket = buckets.get((gx + dx) * 8192 + (gy + dy));
-        if (!bucket) continue;
-        for (let b = 0; b < bucket.length; b += 1) {
-          const j = bucket[b];
-          if (j <= i) continue;
-          const bDot = roiDots[j];
-          const sumR = a.rWetUm + bDot.rWetUm;
-          const ddx = a.cxUm - bDot.cxUm;
-          const ddy = a.cyUm - bDot.cyUm;
+        const ngy = gy + dy;
+        const targetKey = keyBase + ngy;
+        const slot = (gxHash ^ Math.imul(ngy, 19349663)) & GRID_HASH_MASK;
+        for (let j = SCRATCH_HASH_HEAD[slot]; j !== -1; j = hashNext[j]) {
+          if (j <= i || dotCellKey[j] !== targetKey) continue;
+          const sumR = ar + roiR[j];
+          const ddx = ax - roiCx[j];
+          const ddy = ay - roiCy[j];
           if (ddx * ddx + ddy * ddy <= sumR * sumR) {
             unionRoots(parent, size, i, j);
           }
@@ -799,39 +889,62 @@ export function buildLevelingSpectralField(
   const stWeight =
     totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_WEIGHT : new Float64Array(totalPixels);
 
-  for (let i = 0; i < m; i += 1) {
-    const dot = roiDots[i];
-    const r = dot.rWetUm;
-    const r2 = r * r;
-    const u = solveHalfTangent(dot.volUm3, r);
-    const hApex = r * u;
-    const rSphere = (r * (1 + u * u)) / Math.max(1e-8, 2 * u);
-    const rsMinusH = rSphere - hApex;
-    const rSphere2 = rSphere * rSphere;
+  let cachedCapR = -1;
+  let cachedCapVol = -1;
+  let cachedRsMinusH = 0;
+  let cachedRSphere2 = 0;
 
-    const c0 = Math.floor((dot.cxUm - r + halfPatchUm) / dxUm);
-    const c1 = Math.ceil((dot.cxUm + r + halfPatchUm) / dxUm);
-    const r0 = Math.floor((dot.cyUm - r + halfPatchUm) / dxUm);
-    const r1 = Math.ceil((dot.cyUm + r + halfPatchUm) / dxUm);
+  for (let i = 0; i < m; i += 1) {
+    const cx = roiCx[i];
+    const cy = roiCy[i];
+    const r = roiR[i];
+    const vol = roiVol[i];
+    const r2 = r * r;
+
+    if (r !== cachedCapR || vol !== cachedCapVol) {
+      cachedCapR = r;
+      cachedCapVol = vol;
+      const u = solveHalfTangent(vol, r);
+      const hApex = r * u;
+      const rSphere = (r * (1 + u * u)) / Math.max(1e-8, 2 * u);
+      cachedRsMinusH = rSphere - hApex;
+      cachedRSphere2 = rSphere * rSphere;
+    }
+    const rsMinusH = cachedRsMinusH;
+    const rSphere2 = cachedRSphere2;
+
+    const c0 = Math.floor((cx - r + halfPatchUm) * invDxUm);
+    const c1 = Math.ceil((cx + r + halfPatchUm) * invDxUm);
+    const r0 = Math.floor((cy - r + halfPatchUm) * invDxUm);
+    const r1 = Math.ceil((cy + r + halfPatchUm) * invDxUm);
+
+    const colSpan = c1 - c0 + 1;
+    if (colSpan > scratchDx2Row.length) {
+      scratchDx2Row = new Float64Array(Math.max(colSpan, scratchDx2Row.length * 2));
+    }
+    for (let k = 0; k < colSpan; k += 1) {
+      const px = -halfPatchUm + (c0 + k + 0.5) * dxUm;
+      const dx = px - cx;
+      scratchDx2Row[k] = dx * dx;
+    }
 
     let count = 0;
     let rawWeightSum = 0;
 
     for (let ry = r0; ry <= r1; ry += 1) {
       const py = -halfPatchUm + (ry + 0.5) * dxUm;
-      const dy = py - dot.cyUm;
+      const dy = py - cy;
       const dy2 = dy * dy;
       if (dy2 >= r2) continue;
       const rowInBounds = ry >= 0 && ry < gridN;
 
-      for (let cxI = c0; cxI <= c1; cxI += 1) {
-        const px = -halfPatchUm + (cxI + 0.5) * dxUm;
-        const dx = px - dot.cxUm;
-        const dist2 = dx * dx + dy2;
+      for (let k = 0; k < colSpan; k += 1) {
+        const dist2 = scratchDx2Row[k] + dy2;
         if (dist2 < r2) {
           const w = (r2 - dist2) / (rsMinusH + Math.sqrt(Math.max(0, rSphere2 - dist2)));
           if (w > 0) {
             rawWeightSum += w;
+            const cxI = c0 + k;
             if (rowInBounds && cxI >= 0 && cxI < gridN) {
               stRow[count] = ry;
               stCol[count] = cxI;
@@ -845,11 +958,11 @@ export function buildLevelingSpectralField(
 
     if (rawWeightSum <= 0) {
       // Sub-pixel fallback to nearest cell center
-      const nearCol = Math.floor((dot.cxUm + halfPatchUm) / dxUm);
-      const nearRow = Math.floor((dot.cyUm + halfPatchUm) / dxUm);
+      const nearCol = Math.floor((cx + halfPatchUm) * invDxUm);
+      const nearRow = Math.floor((cy + halfPatchUm) * invDxUm);
       if (nearRow >= 0 && nearRow < gridN && nearCol >= 0 && nearCol < gridN) {
         const idx = nearRow * gridN + nearCol;
-        h0Nm[idx] += (dot.volUm3 * 1000) / dxAreaUm2;
+        h0Nm[idx] += (vol * 1000) / dxAreaUm2;
         const prev = pixelDotOwner[idx];
         if (prev < 0) pixelDotOwner[idx] = i;
         else unionRoots(parent, size, prev, i);
@@ -857,7 +970,7 @@ export function buildLevelingSpectralField(
       continue;
     }
 
-    const scaleNm = (dot.volUm3 * 1000) / (rawWeightSum * dxAreaUm2);
+    const scaleNm = (vol * 1000) / (rawWeightSum * dxAreaUm2);
     for (let k = 0; k < count; k += 1) {
       const idx = stRow[k] * gridN + stCol[k];
       h0Nm[idx] += stWeight[k] * scaleNm;
@@ -868,7 +981,6 @@ export function buildLevelingSpectralField(
   }
 
   // Remap active droplet roots to compact 1..clusterCount IDs
-  const rootToCid = new Int32Array(m);
   let clusterCount = 0;
   let coalescedClusterCount = 0;
   let coalescedDots = 0;
@@ -904,8 +1016,10 @@ export function buildLevelingSpectralField(
   }
 
   const coalescenceConnectivityPct = (coalescedDots / m) * 100;
-  const meanPitchUm = measureRoiMeanPitchUm(
-    roiDots,
+  const meanPitchUm = measureRoiMeanPitchUmSoa(
+    ws,
+    m,
+    mainWetCount,
     halfPatchUm,
     fallbackNominalPitchUm
   );
@@ -971,6 +1085,8 @@ export function evaluateLevelingAtTime(
       dryHeightNm,
       meanWetThicknessNm: 0,
       meanDryThicknessNm: 0,
+      arealMeanWetThicknessNm: 0,
+      arealMeanDryThicknessNm: 0,
       roughnessRaNm: 0,
       peakToValleyNm: 0,
       planarizationRatioPct: 0,
@@ -1172,6 +1288,8 @@ export function evaluateLevelingAtTime(
 
   const meanWetThicknessNm = wettedCount > 0 ? wetSumNm / wettedCount : 0;
   const meanDryThicknessNm = wettedCount > 0 ? drySumNm / wettedCount : 0;
+  const arealMeanWetThicknessNm = totalPixels > 0 ? wetSumNm / totalPixels : 0;
+  const arealMeanDryThicknessNm = totalPixels > 0 ? drySumNm / totalPixels : 0;
 
   let absDevSumNm = 0;
   for (let i = 0; i < totalPixels; i += 1) {
@@ -1217,6 +1335,8 @@ export function evaluateLevelingAtTime(
     dryHeightNm,
     meanWetThicknessNm,
     meanDryThicknessNm,
+    arealMeanWetThicknessNm,
+    arealMeanDryThicknessNm,
     roughnessRaNm,
     peakToValleyNm,
     planarizationRatioPct,

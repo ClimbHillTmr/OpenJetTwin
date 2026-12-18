@@ -378,6 +378,17 @@ test('4. Isolated hydrophobic dome protection (Review Focus #1): high_dome_glass
   const frame2000 = evaluateLevelingAtTime(field, 2000);
   assert.equal(frame2000.filmRegime, 'isolated_pinned_caps');
   assert.equal(frame2000.planarizationRatioPct, 0);
+  assert.ok(
+    frame2000.arealMeanDryThicknessNm > 0 &&
+      frame2000.arealMeanDryThicknessNm < frame2000.meanDryThicknessNm * 0.9,
+    `Expected arealMeanDryThicknessNm (${frame2000.arealMeanDryThicknessNm.toFixed(2)}) < wetted cap mean (${frame2000.meanDryThicknessNm.toFixed(2)}) on isolated domes`
+  );
+  assert.ok(
+    Math.abs(
+      frame2000.arealMeanDryThicknessNm -
+        frame2000.meanDryThicknessNm * (field.wettedCoveragePct / 100)
+    ) < 1e-3
+  );
 
   let dryCount = 0;
   for (let i = 0; i < field.h0Nm.length; i += 1) {

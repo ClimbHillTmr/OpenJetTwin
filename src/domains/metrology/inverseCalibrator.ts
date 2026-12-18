@@ -149,12 +149,16 @@ export function solveInverseMetrologyCalibration(
   const allRowCnt = new Int32Array(maxRowBuckets);
   const healthyRowSumY = new Float64Array(maxRowBuckets);
   const healthyRowCnt = new Int32Array(maxRowBuckets);
+  const isNozHealthy = new Uint8Array(nozzles.length);
+  for (let n = 0; n < nozzles.length; n += 1) {
+    isNozHealthy[n] = (nozzles[n]?.faultType ?? 'healthy') === 'healthy' ? 1 : 0;
+  }
 
   for (let i = 0; i < nDots; i += 1) {
     const d = dots[i];
     if (d.isSatellite) continue;
     sampleDotCount += 1;
-    const isHealthy = (nozzles[d.nozzleIndex]?.faultType ?? 'healthy') === 'healthy';
+    const isHealthy = isNozHealthy[d.nozzleIndex] === 1;
     const dyUm = (d.yMm - d.nominalYMm) * 1000;
     const rowBucket = d.row >= 0 && d.row < maxRowBuckets ? d.row : 0;
     allRowSumY[rowBucket] += dyUm;
@@ -245,32 +249,38 @@ export function solveInverseMetrologyCalibration(
   const uncompTriadStepUm = triggerSync.uncompTriadStepUm;
   const halfRowsM1 = (rows - 1) * 0.5;
   const halfPhasesM1 = (phases - 1) * 0.5;
+  const bankYawBaseByRow = new Float64Array(maxRowBuckets);
+  if (activeRows > 1 && rows > 1) {
+    for (let r = 0; r < maxRowBuckets; r += 1) {
+      bankYawBaseByRow[r] = (clamp(r, 0, rows - 1) - halfRowsM1) * rowOffsetMm * 1000 * cosYawM1;
+    }
+  }
+  const phaseSlantPlusByPhase = new Float64Array(phases + 2);
+  if (phases > 1) {
+    for (let ph = 0; ph < phases + 2; ph += 1) {
+      const cPh = ph - halfPhasesM1;
+      phaseSlantPlusByPhase[ph] = abcCompActive
+        ? cPh * hwSlotStepUm
+        : ph * uncompTriadStepUm + cPh * hwSlotStepUm;
+    }
+  }
+  const sinYawEstUm = sinYawEst * 1000;
 
   for (let i = 0; i < nDots; i += 1) {
     const d = dots[i];
     if (d.isSatellite) continue;
-    if (useHealthyOnly && (nozzles[d.nozzleIndex]?.faultType ?? 'healthy') !== 'healthy') {
+    if (useHealthyOnly && isNozHealthy[d.nozzleIndex] === 0) {
       continue;
     }
     if (useCvFilter && Math.abs(d.nominalXMm) > cvLimit) continue;
-    const dirSign: 1 | -1 = d.direction === '-X' ? -1 : 1;
-    const effectiveBankXMm =
-      activeRows > 1 && rows > 1
-        ? (clamp(d.row, 0, rows - 1) - halfRowsM1) * rowOffsetMm
-        : 0;
-    const estYawXShiftUm =
-      effectiveBankXMm * 1000 * cosYawM1 - d.nominalYMm * 1000 * sinYawEst;
-    const centeredPhase = d.phase - halfPhasesM1;
-    const estPhaseSlantUm =
-      phases > 1
-        ? abcCompActive
-          ? dirSign * centeredPhase * hwSlotStepUm
-          : dirSign * (d.phase * uncompTriadStepUm + centeredPhase * hwSlotStepUm)
-        : 0;
+    const isPlus = d.direction === '+X';
+    const rowBucket = d.row >= 0 && d.row < maxRowBuckets ? d.row : 0;
+    const estYawXShiftUm = bankYawBaseByRow[rowBucket] - d.nominalYMm * sinYawEstUm;
+    const phBase = d.phase >= 0 && d.phase < phases + 2 ? phaseSlantPlusByPhase[d.phase] : 0;
+    const estPhaseSlantUm = isPlus ? phBase : -phBase;
     const corrDxUm =
       (d.xMm - d.nominalXMm) * 1000 - estYawXShiftUm - estPhaseSlantUm;
 
-    const isPlus = d.direction === '+X';
     let pair: DirectionDpdPair | undefined;
     if (d.dpd >= 0 && d.dpd <= 6) {
       const arr = isPlus ? plusPairs : minusPairs;

@@ -35,6 +35,12 @@ interface BallisticsMemoCache {
   fastKeys: Float64Array;
   fastVals: (DropletBallisticsSample | undefined)[];
   rho: number;
+  mruVol: number;
+  mruVel: number;
+  mruGap: number;
+  mruSpd: number;
+  mruLat: number;
+  mruVal: DropletBallisticsSample | undefined;
 }
 
 interface WettingMemoCache {
@@ -44,6 +50,9 @@ interface WettingMemoCache {
   fastVals: (DropletWettingSample | undefined)[];
   substrate: SubstrateFieldGeometry;
   activeConcurrencyRatio: number;
+  mruVol: number;
+  mruLag: number;
+  mruVal: DropletWettingSample | undefined;
 }
 
 interface AeroEmitCtx {
@@ -67,6 +76,8 @@ interface AeroEmitCtx {
   dieHalfY: number;
   nCols: number;
   maxLadderIdx: number;
+  hasJitter: boolean;
+  jitterScale: number;
   driftBaseDelayUs: number;
   feedforwardFlightOffsetMm: number;
   dotId: number;
@@ -89,6 +100,16 @@ function integrateBallisticsCached(
   localScanSpeedMmS: number,
   lateralAngleDeg = 0
 ): DropletBallisticsSample {
+  if (
+    cache.mruVal !== undefined &&
+    volumePl === cache.mruVol &&
+    initVelMS === cache.mruVel &&
+    standoffMm === cache.mruGap &&
+    localScanSpeedMmS === cache.mruSpd &&
+    lateralAngleDeg === cache.mruLat
+  ) {
+    return cache.mruVal;
+  }
   const qVol = Math.round(volumePl * 50);
   const qVel = Math.round(initVelMS * 200);
   const qGap = Math.round(standoffMm * 200);
@@ -107,28 +128,44 @@ function integrateBallisticsCached(
   ) {
     const numKey = ((qVol * 16384 + qVel) * 1024 + qGap) * 4096 + qSpd;
     const slot = (qVol + qVel * 7 + qGap * 13 + qSpd * 31) & 63;
+    let sample: DropletBallisticsSample | undefined;
     if (cache.fastKeys[slot] === numKey) {
-      return cache.fastVals[slot]!;
+      sample = cache.fastVals[slot]!;
+    } else {
+      sample = cache.num.get(numKey);
+      if (!sample) {
+        sample = integrateDropletBallistics(
+          qVol / 50,
+          qVel / 200,
+          qGap / 200,
+          qSpd / 4,
+          cache.rho,
+          0
+        );
+        cache.num.set(numKey, sample);
+      }
+      cache.fastKeys[slot] = numKey;
+      cache.fastVals[slot] = sample;
     }
-    let sample = cache.num.get(numKey);
-    if (!sample) {
-      sample = integrateDropletBallistics(
-        qVol / 50,
-        qVel / 200,
-        qGap / 200,
-        qSpd / 4,
-        cache.rho,
-        0
-      );
-      cache.num.set(numKey, sample);
-    }
-    cache.fastKeys[slot] = numKey;
-    cache.fastVals[slot] = sample;
+    cache.mruVol = volumePl;
+    cache.mruVel = initVelMS;
+    cache.mruGap = standoffMm;
+    cache.mruSpd = localScanSpeedMmS;
+    cache.mruLat = lateralAngleDeg;
+    cache.mruVal = sample;
     return sample;
   }
   const strKey = `${qVol}|${qVel}|${qGap}|${qSpd}|${qLat}`;
   const hit = cache.str.get(strKey);
-  if (hit) return hit;
+  if (hit) {
+    cache.mruVol = volumePl;
+    cache.mruVel = initVelMS;
+    cache.mruGap = standoffMm;
+    cache.mruSpd = localScanSpeedMmS;
+    cache.mruLat = lateralAngleDeg;
+    cache.mruVal = hit;
+    return hit;
+  }
   const sample = integrateDropletBallistics(
     qVol / 50,
     qVel / 200,
@@ -138,6 +175,12 @@ function integrateBallisticsCached(
     qLat / 50
   );
   cache.str.set(strKey, sample);
+  cache.mruVol = volumePl;
+  cache.mruVel = initVelMS;
+  cache.mruGap = standoffMm;
+  cache.mruSpd = localScanSpeedMmS;
+  cache.mruLat = lateralAngleDeg;
+  cache.mruVal = sample;
   return sample;
 }
 
@@ -146,34 +189,54 @@ function evaluateWettingCached(
   volumePl: number,
   rowLagMs: number
 ): DropletWettingSample {
+  if (
+    cache.mruVal !== undefined &&
+    volumePl === cache.mruVol &&
+    rowLagMs === cache.mruLag
+  ) {
+    return cache.mruVal;
+  }
   const qVol = Math.round(volumePl * 100);
   const qLag = Math.round(rowLagMs * 100);
   if (qVol >= 0 && qLag >= 0 && qLag < 131072) {
     const numKey = qVol * 131072 + qLag;
     const slot = (qVol + qLag * 17) & 63;
+    let evaluated: DropletWettingSample | undefined;
     if (cache.fastKeys[slot] === numKey) {
-      return cache.fastVals[slot]!;
+      evaluated = cache.fastVals[slot]!;
+    } else {
+      evaluated = cache.num.get(numKey);
+      if (!evaluated) {
+        evaluated = cache.substrate.evaluateDropletWetting(qVol / 100, {
+          activeConcurrencyRatio: cache.activeConcurrencyRatio,
+          interRowLagMs: qLag / 100,
+        });
+        cache.num.set(numKey, evaluated);
+      }
+      cache.fastKeys[slot] = numKey;
+      cache.fastVals[slot] = evaluated;
     }
-    let evaluated = cache.num.get(numKey);
-    if (!evaluated) {
-      evaluated = cache.substrate.evaluateDropletWetting(qVol / 100, {
-        activeConcurrencyRatio: cache.activeConcurrencyRatio,
-        interRowLagMs: qLag / 100,
-      });
-      cache.num.set(numKey, evaluated);
-    }
-    cache.fastKeys[slot] = numKey;
-    cache.fastVals[slot] = evaluated;
+    cache.mruVol = volumePl;
+    cache.mruLag = rowLagMs;
+    cache.mruVal = evaluated;
     return evaluated;
   }
   const strKey = `${qVol}|${qLag}`;
   const hit = cache.str.get(strKey);
-  if (hit) return hit;
+  if (hit) {
+    cache.mruVol = volumePl;
+    cache.mruLag = rowLagMs;
+    cache.mruVal = hit;
+    return hit;
+  }
   const evaluated = cache.substrate.evaluateDropletWetting(qVol / 100, {
     activeConcurrencyRatio: cache.activeConcurrencyRatio,
     interRowLagMs: qLag / 100,
   });
   cache.str.set(strKey, evaluated);
+  cache.mruVol = volumePl;
+  cache.mruLag = rowLagMs;
+  cache.mruVal = evaluated;
   return evaluated;
 }
 
@@ -201,17 +264,13 @@ function emitLandedDropPair(
 
   const { scale1, controls, substrate } = ctx;
   const ladderEntry = scale1.dpdLadder[Math.min(ctx.maxLadderIdx, fireDpd - 1)];
-  const jitterFactor =
-    scale1.isJetting && scale1.thresholdJitterCvPct < 50
-      ? clamp(
-          1 +
-            (deterministicHash(ctx.dotId, 71) - 0.5) *
-              2 *
-              (scale1.thresholdJitterCvPct / 100),
-          0.35,
-          1.65
-        )
-      : 1.0;
+  const jitterFactor = ctx.hasJitter
+    ? clamp(
+        1 + (deterministicHash(ctx.dotId, 71) - 0.5) * ctx.jitterScale,
+        0.35,
+        1.65
+      )
+    : 1.0;
   const effVolPl = ladderEntry.volumePl * noz.channelVolumeFactor * jitterFactor;
   const effVelMS =
     ladderEntry.velocityMS *
@@ -696,6 +755,12 @@ export function solveBallisticsWithDomains(
       fastKeys: new Float64Array(64).fill(-1),
       fastVals: new Array(64),
       rho,
+      mruVol: -1,
+      mruVel: -1,
+      mruGap: -1,
+      mruSpd: -1,
+      mruLat: -999,
+      mruVal: undefined,
     },
     wettingCache: {
       num: new Map<number, DropletWettingSample>(),
@@ -704,12 +769,20 @@ export function solveBallisticsWithDomains(
       fastVals: new Array(64),
       substrate,
       activeConcurrencyRatio,
+      mruVol: -1,
+      mruLag: -1,
+      mruVal: undefined,
     },
     fieldHalfY,
     dieHalfX,
     dieHalfY: substrate.dieHalfY,
     nCols,
     maxLadderIdx: Math.max(0, scale1.dpdLadder.length - 1),
+    hasJitter:
+      scale1.isJetting &&
+      scale1.thresholdJitterCvPct > 1e-9 &&
+      scale1.thresholdJitterCvPct < 50,
+    jitterScale: 2 * (scale1.thresholdJitterCvPct / 100),
     driftBaseDelayUs:
       triggerSync.electronicTriggerDelayUs +
       (abcComp ? triggerSync.meanPhaseDelayUs : 0),
@@ -1032,7 +1105,9 @@ export function solveBallisticsWithDomains(
     });
   }
 
+  const COV_TOTAL = COV_N * COV_N;
   const stampDotCoverage = (d: LandedDropletPoint) => {
+    if (coveredCells >= COV_TOTAL) return;
     const rMm = d.footprintRadiusUm > 5 ? d.footprintRadiusUm * 0.001 : 0.005;
     if (
       d.xMm + rMm >= -dieHalfX &&
@@ -1079,7 +1154,7 @@ export function solveBallisticsWithDomains(
       if (curOrderedPassIdx >= 0) {
         passCovPctMap.set(
           curOrderedPassIdx,
-          Number(((coveredCells / (COV_N * COV_N)) * 100).toFixed(3))
+          Number(((coveredCells / COV_TOTAL) * 100).toFixed(3))
         );
       }
       curOrderedPassIdx = d.passIndex;
@@ -1088,31 +1163,33 @@ export function solveBallisticsWithDomains(
     if (d.nozzleIndex < st.activeNozzleMin) st.activeNozzleMin = d.nozzleIndex;
     if (d.nozzleIndex > st.activeNozzleMax) st.activeNozzleMax = d.nozzleIndex;
     if (orderedPasses) {
-      const rMm = d.footprintRadiusUm > 5 ? d.footprintRadiusUm * 0.001 : 0.005;
-      if (
-        d.xMm + rMm >= -dieHalfX &&
-        d.xMm - rMm <= dieHalfX &&
-        d.yMm + rMm >= -dieHalfY &&
-        d.yMm - rMm <= dieHalfY
-      ) {
-        let gx0 = ((d.xMm - rMm + dieHalfX) * covInvW) | 0;
-        if (gx0 < 0) gx0 = 0;
-        else if (gx0 > covMaxIdx) gx0 = covMaxIdx;
-        let gx1 = ((d.xMm + rMm + dieHalfX) * covInvW) | 0;
-        if (gx1 < 0) gx1 = 0;
-        else if (gx1 > covMaxIdx) gx1 = covMaxIdx;
-        let gy0 = ((d.yMm - rMm + dieHalfY) * covInvH) | 0;
-        if (gy0 < 0) gy0 = 0;
-        else if (gy0 > covMaxIdx) gy0 = covMaxIdx;
-        let gy1 = ((d.yMm + rMm + dieHalfY) * covInvH) | 0;
-        if (gy1 < 0) gy1 = 0;
-        else if (gy1 > covMaxIdx) gy1 = covMaxIdx;
-        for (let gy = gy0; gy <= gy1; gy += 1) {
-          const rowOff = gy * COV_N;
-          for (let gx = gx0; gx <= gx1; gx += 1) {
-            if (covMask[rowOff + gx] === 0) {
-              covMask[rowOff + gx] = 1;
-              coveredCells += 1;
+      if (coveredCells < COV_TOTAL) {
+        const rMm = d.footprintRadiusUm > 5 ? d.footprintRadiusUm * 0.001 : 0.005;
+        if (
+          d.xMm + rMm >= -dieHalfX &&
+          d.xMm - rMm <= dieHalfX &&
+          d.yMm + rMm >= -dieHalfY &&
+          d.yMm - rMm <= dieHalfY
+        ) {
+          let gx0 = ((d.xMm - rMm + dieHalfX) * covInvW) | 0;
+          if (gx0 < 0) gx0 = 0;
+          else if (gx0 > covMaxIdx) gx0 = covMaxIdx;
+          let gx1 = ((d.xMm + rMm + dieHalfX) * covInvW) | 0;
+          if (gx1 < 0) gx1 = 0;
+          else if (gx1 > covMaxIdx) gx1 = covMaxIdx;
+          let gy0 = ((d.yMm - rMm + dieHalfY) * covInvH) | 0;
+          if (gy0 < 0) gy0 = 0;
+          else if (gy0 > covMaxIdx) gy0 = covMaxIdx;
+          let gy1 = ((d.yMm + rMm + dieHalfY) * covInvH) | 0;
+          if (gy1 < 0) gy1 = 0;
+          else if (gy1 > covMaxIdx) gy1 = covMaxIdx;
+          for (let gy = gy0; gy <= gy1; gy += 1) {
+            const rowOff = gy * COV_N;
+            for (let gx = gx0; gx <= gx1; gx += 1) {
+              if (covMask[rowOff + gx] === 0) {
+                covMask[rowOff + gx] = 1;
+                coveredCells += 1;
+              }
             }
           }
         }

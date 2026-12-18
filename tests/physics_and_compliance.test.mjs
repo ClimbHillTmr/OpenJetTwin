@@ -760,6 +760,44 @@ test('Phase 3A (Hexagonal Lattice, Pass Override, Pitch Override & Flight Sample
   const y1 = hexSnap.swathPlan.resolveNominalYMm(1, 0);
   assert.ok(Math.abs((y1 - y0) * 1000 - (Math.sqrt(3) / 2) * 80) < 1e-6);
 
+  // Verify multi-pass equilateral hexagonal sub-lattice partition conserves 1x interior vertex count (zero 4x over-stacking)
+  const hex1P = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    strategy: 'fine_multipass',
+    bppMode: 1,
+    dpd: 1,
+    latticeMode: 'hex',
+    passCountOverride: 1,
+    targetMeanPitchUm: 80,
+    waferBowUm: 0,
+    headYawDeg: 0,
+  });
+  const hex4PFine = solveCoupledTwin(preset400, {
+    ...baseControls(preset400),
+    strategy: 'fine_multipass',
+    bppMode: 1,
+    dpd: 1,
+    latticeMode: 'hex',
+    passCountOverride: 4,
+    targetMeanPitchUm: 80,
+    waferBowUm: 0,
+    headYawDeg: 0,
+  });
+  const trench1P = hex1P.scale4.dots.filter((d) => !d.isSatellite && d.zone === 'deep_trench').length;
+  const trench4P = hex4PFine.scale4.dots.filter((d) => !d.isSatellite && d.zone === 'deep_trench').length;
+  assert.equal(trench4P, trench1P, `Expected 4P hex interior dot count (${trench4P}) === 1P (${trench1P})`);
+  for (const ps of hex4PFine.scale4.passSummaries) {
+    assert.ok(ps.dropCount > 100, `Expected balanced droplets in hex pass ${ps.passIndex}, got ${ps.dropCount}`);
+  }
+  assert.ok(
+    Math.abs(hex1P.levelingField.meanPitchUm - 80) < 1.5,
+    `Expected measured 1P hex pitch ~80 um, got ${hex1P.levelingField.meanPitchUm.toFixed(2)} um`
+  );
+  assert.ok(
+    Math.abs(hex4PFine.levelingField.meanPitchUm - 80) < 4.0,
+    `Expected measured bidirectional 4P hex pitch within ABC/droop tolerance of 80 um, got ${hex4PFine.levelingField.meanPitchUm.toFixed(2)} um`
+  );
+
   // Verify trajectory sampler endpoint parity against integrateDropletBallistics (< 0.1 um)
   const ref = integrateDropletBallistics(2.5, 5.8, 2.0, 140, 1040);
   const prof = sampleDropletFlightTrajectory(2.5, 5.8, 2.0, 140, 1040, 0.4, 3.19);

@@ -85,8 +85,14 @@ export interface LevelingFrameResult {
   filmRegime: FilmRegime;
   wetHeightNm: Float32Array;
   dryHeightNm: Float32Array;
+  /** Mean wet thickness averaged over wetted pixels (clusterMask > 0) [nm] */
   meanWetThicknessNm: number;
+  /** Mean dry thickness averaged over wetted pixels (clusterMask > 0) [nm] */
   meanDryThicknessNm: number;
+  /** Areal-equivalent mean wet thickness averaged over full ROI area (wetVolume / A_ROI) [nm] */
+  arealMeanWetThicknessNm: number;
+  /** Areal-equivalent mean dry thickness averaged over full ROI area (dryVolume / A_ROI) [nm] */
+  arealMeanDryThicknessNm: number;
   roughnessRaNm: number;
   peakToValleyNm: number;
   planarizationRatioPct: number;

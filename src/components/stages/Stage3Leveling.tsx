@@ -1081,7 +1081,9 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
                       {tauLabel}
                     </div>
                     <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
-                      h_dry {frame.meanDryThicknessNm.toFixed(0)} nm
+                      {levelingField.wettedCoveragePct < 99.5
+                        ? `h̄_dry ${frame.arealMeanDryThicknessNm.toFixed(0)} · cap ${frame.meanDryThicknessNm.toFixed(0)} nm`
+                        : `h_dry ${frame.arealMeanDryThicknessNm.toFixed(0)} nm`}
                     </div>
                   </div>
                 </div>

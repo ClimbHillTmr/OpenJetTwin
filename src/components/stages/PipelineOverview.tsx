@@ -328,8 +328,8 @@ export const PipelineOverview: React.FC<PipelineOverviewProps> = ({
           tone: 'var(--sage)',
         },
         {
-          label: zh ? '干膜均厚' : 'Dry Film',
-          value: `${overviewFrame.meanDryThicknessNm.toFixed(0)} nm`,
+          label: zh ? '等效干膜' : 'Areal Dry',
+          value: `${overviewFrame.arealMeanDryThicknessNm.toFixed(0)} nm`,
           tone: 'var(--ink)',
         },
       ],
