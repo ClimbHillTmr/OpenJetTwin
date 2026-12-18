@@ -19,8 +19,7 @@ gh repo edit "$REPO_SLUG" \
   --add-topic "droplet-dynamics" \
   --add-topic "thin-film-leveling" \
   --add-topic "capillary-leveling" \
-  --add-topic "nanoimprint-lithography" \
-  --add-topic "planarization" \
+  --add-topic "semiconductor" \
   --add-topic "computational-physics" \
   --add-topic "scientific-visualization" \
   --add-topic "typescript"

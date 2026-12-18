@@ -21,8 +21,7 @@
     "threejs",
     "droplet-ballistics",
     "thin-film-leveling",
-    "adaptive-planarization",
-    "nanoimprint-lithography"
+    "semiconductor-applications"
   ],
   "scripts": {
     "dev": "vite",

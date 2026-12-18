@@ -32,7 +32,7 @@ Structured around a **zero-scroll single-screen Three-Pillar Causal Studio** (`1
   </tr>
 </table>
 
-Across Inkjet Adaptive Planarization (IAP), UV Nanoimprint Lithography (UV-NIL), OLED/QD pixel printing, and functional electronics, `OpenJetTwin` answers four core engineering questions in real time:
+Across semiconductor applications, OLED/QD pixel printing, and functional electronics, `OpenJetTwin` answers four core engineering questions in real time:
 
 1. **Thermal-Acoustic Jetting & Meniscus Stability**: How do PWL drive voltage $V$, pulse width ($t_p$ vs. $t_{\text{ac}}$), active meniscus tail braking, Young–Laplace capillary gates ($P_{\text{men}}$ vs. $\Delta P_{\text{cap}}$), and two-pass Arrhenius self-heating ($\mu_{\text{eff}} = \mu_0 e^{-0.035\Delta T}$) govern `1–6 dpd` coalescence, near-threshold volume jitter, satellite breakup, and Derby `(Re, We, Z)` printability?
 2. **`.bmp` Raster & Multi-Row Swath Compilation**: When a `1 / 2 / 4 / 8 / 24 / 32-bit` `.bmp` layout or canonical `JettingJob` is compiled across `dual_row` / `4-row` (`1×`) or `single_row_collinear` (`rows×`) passes, how do per-nozzle duty profiles deform the 1D Poisson manifold droop trough asymmetrically while `Hybrid Edge-Lock` preserves feature boundaries?
