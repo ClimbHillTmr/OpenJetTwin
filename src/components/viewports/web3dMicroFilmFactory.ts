@@ -9,6 +9,7 @@ import {
   clampSliceIndex,
   computeFilmColorScaleMaxNm,
   heightToFilmRgb,
+  sampleFilmLutRgb,
 } from './filmHeightCanvasRenderer.ts';
 
 export type MicroFilmCameraPreset = 'iso' | 'cross_section' | 'top_down';
@@ -16,6 +17,7 @@ export type MicroFilmCameraPreset = 'iso' | 'cross_section' | 'top_down';
 export const MICRO_FILM_WORLD_SPAN = 4.0;
 const TARGET_PEAK_WORLD_Z = 0.72;
 const DEFAULT_GRID_N = 128;
+const WAFER_TOP_WORLD_Z = 0.0018;
 
 export interface MicroFilmSceneHandles {
   renderer: THREE.WebGLRenderer;
@@ -34,12 +36,10 @@ export interface MicroFilmSceneHandles {
   sliceLineMat: THREE.LineBasicMaterial;
   isNight: boolean;
   gridN: number;
+  requestRender: () => void;
+  disposeLoop: () => void;
 }
 
-/**
- * Computes anchored vertical world exaggeration [worldUnits / nm] from initial deposited
- * peak `field.h0Nm` so capillary leveling over time visibly flattens 3D peaks downward.
- */
 export function computeMicroFilmZScale(
   field: Pick<LevelingSpectralField, 'h0Nm' | 'filmRegime'>
 ): number {
@@ -81,17 +81,16 @@ export function createMicroFilmSceneHandles(
   container: HTMLElement,
   isNight: boolean
 ): MicroFilmSceneHandles {
-  const width = Math.max(280, container.clientWidth);
-  const height = Math.max(230, container.clientHeight);
+  const width = Math.max(240, container.clientWidth);
+  const height = Math.max(180, container.clientHeight);
   const pal = getCanvasPalette(isNight ? 'dark' : 'light');
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(pal.web3dBg);
-  scene.fog = new THREE.FogExp2(pal.web3dBg, 0.032);
 
-  const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 80);
+  const camera = new THREE.PerspectiveCamera(36, width / height, 0.05, 80);
   camera.up.set(0, 0, 1);
-  camera.position.set(3.35, -3.65, 2.55);
+  camera.position.set(3.25, -3.55, 2.45);
 
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
@@ -105,57 +104,58 @@ export function createMicroFilmSceneHandles(
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.target.set(0, 0, 0.22);
-  controls.minDistance = 1.6;
-  controls.maxDistance = 12.0;
+  controls.dampingFactor = 0.12;
+  controls.target.set(0, 0, 0.2);
+  controls.minDistance = 1.5;
+  controls.maxDistance = 11.0;
   controls.maxPolarAngle = Math.PI * 0.49;
 
-  scene.add(new THREE.HemisphereLight('#eef8f9', '#19313b', 1.15));
-  const keyLight = new THREE.DirectionalLight('#ffffff', 1.35);
+  scene.add(new THREE.HemisphereLight('#f4f9fb', '#162630', 1.18));
+  const keyLight = new THREE.DirectionalLight('#ffffff', 1.45);
   keyLight.position.set(4.5, -5.5, 7.5);
   scene.add(keyLight);
-  const rimLight = new THREE.DirectionalLight('#8bcac8', 0.65);
-  rimLight.position.set(-4.5, 4.0, 3.2);
+  const rimLight = new THREE.DirectionalLight('#7fd4e6', 0.72);
+  rimLight.position.set(-4.5, 4.2, 3.4);
   scene.add(rimLight);
 
   const gridHelper = new THREE.GridHelper(
-    8,
+    7.2,
     16,
     pal.web3dGridMajor,
     pal.web3dGridMinor
   );
   gridHelper.rotation.x = Math.PI / 2;
-  gridHelper.position.z = -0.15;
+  gridHelper.position.z = -0.145;
   scene.add(gridHelper);
 
   const basePlateMat = new THREE.MeshStandardMaterial({
-    color: pal.web3dWaferMesa,
-    roughness: 0.68,
-    metalness: 0.14,
+    color: isNight ? '#141a23' : '#edf1f5',
+    roughness: 0.76,
+    metalness: 0.08,
   });
+  const slabThickness = 0.14;
   const basePlateMesh = new THREE.Mesh(
     new THREE.BoxGeometry(
-      MICRO_FILM_WORLD_SPAN * 1.07,
-      MICRO_FILM_WORLD_SPAN * 1.07,
-      0.14
+      MICRO_FILM_WORLD_SPAN * 1.04,
+      MICRO_FILM_WORLD_SPAN * 1.04,
+      slabThickness
     ),
     basePlateMat
   );
-  basePlateMesh.position.set(0, 0, -0.074);
+  basePlateMesh.position.set(0, 0, WAFER_TOP_WORLD_Z - slabThickness * 0.5);
   scene.add(basePlateMesh);
 
   const half = MICRO_FILM_WORLD_SPAN * 0.5;
   const roiPts = [
-    new THREE.Vector3(-half, -half, 0.008),
-    new THREE.Vector3(half, -half, 0.008),
-    new THREE.Vector3(half, half, 0.008),
-    new THREE.Vector3(-half, half, 0.008),
+    new THREE.Vector3(-half, -half, WAFER_TOP_WORLD_Z + 0.004),
+    new THREE.Vector3(half, -half, WAFER_TOP_WORLD_Z + 0.004),
+    new THREE.Vector3(half, half, WAFER_TOP_WORLD_Z + 0.004),
+    new THREE.Vector3(-half, half, WAFER_TOP_WORLD_Z + 0.004),
   ];
   const roiFrameMat = new THREE.LineBasicMaterial({
     color: pal.driveStroke,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.65,
   });
   const roiFrameLine = new THREE.LineLoop(
     new THREE.BufferGeometry().setFromPoints(roiPts),
@@ -166,8 +166,8 @@ export function createMicroFilmSceneHandles(
   const filmGeom = createFilmPlaneGeometry(DEFAULT_GRID_N);
   const filmMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.22,
-    metalness: 0.08,
+    roughness: 0.16,
+    metalness: 0.06,
     side: THREE.DoubleSide,
   });
   const filmMesh = new THREE.Mesh(filmGeom, filmMat);
@@ -176,10 +176,54 @@ export function createMicroFilmSceneHandles(
   const sliceLineMat = new THREE.LineBasicMaterial({
     color: isNight ? '#fbbf24' : '#b45309',
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.95,
   });
   const sliceLine = new THREE.Line(new THREE.BufferGeometry(), sliceLineMat);
   scene.add(sliceLine);
+
+  // Demand-driven WebGL render loop: renders immediately on state updates & OrbitControls interaction,
+  // settling cleanly to 0% idle CPU/GPU once camera damping finishes.
+  let rafId = 0;
+  let disposed = false;
+  let pointerInteracting = false;
+
+  const tickDamping = () => {
+    rafId = 0;
+    if (disposed) return;
+    const moved = controls.update();
+    renderer.render(scene, camera);
+    if (pointerInteracting || moved) {
+      rafId = requestAnimationFrame(tickDamping);
+    }
+  };
+
+  const requestRender = () => {
+    if (disposed || rafId !== 0) return;
+    rafId = requestAnimationFrame(tickDamping);
+  };
+
+  const onControlStart = () => {
+    pointerInteracting = true;
+    requestRender();
+  };
+  const onControlEnd = () => {
+    pointerInteracting = false;
+    requestRender();
+  };
+  controls.addEventListener('start', onControlStart);
+  controls.addEventListener('change', requestRender);
+  controls.addEventListener('end', onControlEnd);
+
+  const disposeLoop = () => {
+    disposed = true;
+    if (rafId !== 0) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    controls.removeEventListener('start', onControlStart);
+    controls.removeEventListener('change', requestRender);
+    controls.removeEventListener('end', onControlEnd);
+  };
 
   return {
     renderer,
@@ -198,6 +242,8 @@ export function createMicroFilmSceneHandles(
     sliceLineMat,
     isNight,
     gridN: DEFAULT_GRID_N,
+    requestRender,
+    disposeLoop,
   };
 }
 
@@ -208,10 +254,10 @@ export function updateMicroFilmTheme(
   handles.isNight = isNight;
   const pal = getCanvasPalette(isNight ? 'dark' : 'light');
   handles.scene.background = new THREE.Color(pal.web3dBg);
-  handles.scene.fog = new THREE.FogExp2(pal.web3dBg, 0.032);
-  handles.basePlateMat.color.set(pal.web3dWaferMesa);
+  handles.basePlateMat.color.set(isNight ? '#141a23' : '#edf1f5');
   handles.roiFrameMat.color.set(pal.driveStroke);
   handles.sliceLineMat.color.set(isNight ? '#fbbf24' : '#b45309');
+  handles.requestRender();
 }
 
 export function setMicroFilmCameraPreset(
@@ -219,22 +265,19 @@ export function setMicroFilmCameraPreset(
   preset: MicroFilmCameraPreset
 ): void {
   if (preset === 'iso') {
-    handles.camera.position.set(3.35, -3.65, 2.55);
-    handles.controls.target.set(0, 0, 0.22);
+    handles.camera.position.set(3.25, -3.55, 2.45);
+    handles.controls.target.set(0, 0, 0.2);
   } else if (preset === 'cross_section') {
-    handles.camera.position.set(0, -4.65, 0.72);
-    handles.controls.target.set(0, 0, 0.22);
+    handles.camera.position.set(0, -4.55, 0.68);
+    handles.controls.target.set(0, 0, 0.2);
   } else {
-    handles.camera.position.set(0, -0.04, 5.1);
+    handles.camera.position.set(0, -0.04, 4.95);
     handles.controls.target.set(0, 0, 0);
   }
   handles.controls.update();
+  handles.requestRender();
 }
 
-/**
- * Morphs the 128x128 micro-patch surface vertices and vertex colors to match `frame`
- * at the active leveling timestamp `tMs`, preserving smooth specular normals and cross-section cue.
- */
 export function updateMicroFilmGeometry(
   handles: MicroFilmSceneHandles,
   field: LevelingSpectralField,
@@ -255,9 +298,9 @@ export function updateMicroFilmGeometry(
   const maxScaleNm = computeFilmColorScaleMaxNm(field, frame);
   const showDryPrimary = frame.isDryCured || frame.coffeeRingEnabled;
   const heights = showDryPrimary ? frame.dryHeightNm : frame.wetHeightNm;
+  const contactEdgeRgb = sampleFilmLutRgb(0.02);
 
   for (let iy = 0; iy < gridN; iy += 1) {
-    // PlaneGeometry vertex rows run from +Y (iy=0) down to -Y (iy=gridN-1)
     const ry = gridN - 1 - iy;
     const fieldRowOff = ry * gridN;
     const vertRowOff = iy * gridN;
@@ -271,7 +314,10 @@ export function updateMicroFilmGeometry(
       const z = computeMicroFilmVertexHeightWorld(hNm, zScale);
       posAttr.setZ(vIdx, z);
 
-      const [r, g, b] = heightToFilmRgb(hNm, maxScaleNm, handles.isNight);
+      const [r, g, b] =
+        hNm <= 1e-3
+          ? contactEdgeRgb
+          : heightToFilmRgb(hNm, maxScaleNm, handles.isNight);
       colAttr.setXYZ(vIdx, r / 255, g / 255, b / 255);
     }
   }
@@ -280,7 +326,6 @@ export function updateMicroFilmGeometry(
   colAttr.needsUpdate = true;
   handles.filmGeom.computeVertexNormals();
 
-  // Update 3D cross-section surface contour line
   if (slice && field.filmRegime !== 'empty' && heights.length === gridN * gridN) {
     const idx = clampSliceIndex(slice.index, gridN);
     const pts: THREE.Vector3[] = [];
@@ -290,15 +335,20 @@ export function updateMicroFilmGeometry(
       const rowOff = idx * gridN;
       for (let ix = 0; ix < gridN; ix += 1) {
         const worldX = -half + (ix / Math.max(1, gridN - 1)) * MICRO_FILM_WORLD_SPAN;
-        const z = computeMicroFilmVertexHeightWorld(heights[rowOff + ix], zScale) + 0.012;
+        const z = Math.max(
+          WAFER_TOP_WORLD_Z + 0.008,
+          computeMicroFilmVertexHeightWorld(heights[rowOff + ix], zScale) + 0.012
+        );
         pts.push(new THREE.Vector3(worldX, worldY, z));
       }
     } else {
       const worldX = -half + (idx / Math.max(1, gridN - 1)) * MICRO_FILM_WORLD_SPAN;
       for (let ry = 0; ry < gridN; ry += 1) {
         const worldY = -half + (ry / Math.max(1, gridN - 1)) * MICRO_FILM_WORLD_SPAN;
-        const z =
-          computeMicroFilmVertexHeightWorld(heights[ry * gridN + idx], zScale) + 0.012;
+        const z = Math.max(
+          WAFER_TOP_WORLD_Z + 0.008,
+          computeMicroFilmVertexHeightWorld(heights[ry * gridN + idx], zScale) + 0.012
+        );
         pts.push(new THREE.Vector3(worldX, worldY, z));
       }
     }
@@ -307,9 +357,12 @@ export function updateMicroFilmGeometry(
   } else {
     handles.sliceLine.visible = false;
   }
+
+  handles.requestRender();
 }
 
 export function disposeMicroFilmSceneHandles(handles: MicroFilmSceneHandles): void {
+  handles.disposeLoop();
   handles.controls.dispose();
   handles.scene.traverse((obj) => {
     const meshOrLine = obj as {

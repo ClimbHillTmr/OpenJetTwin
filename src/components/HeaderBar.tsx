@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Check,
   Compass,
+  Layers,
   Link2,
   Moon,
   SlidersHorizontal,
@@ -10,7 +11,8 @@ import {
 import type { PrintheadPreset } from '../contracts/index.ts';
 import type { Language, ResolvedTheme, ThemeMode } from '../utils/themeAndI18n.ts';
 
-export type ActiveStage = 'jetting' | 'plan' | 'leveling' | 'overview';
+import type { ActiveStage } from '../utils/stageRouting.ts';
+export type { ActiveStage };
 
 export interface HeaderBarProps {
   activeStage: ActiveStage;
@@ -95,9 +97,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           : 'Light';
 
   const stageTabs: { id: ActiveStage; label: string }[] = [
+    { id: 'story', label: zh ? '2.5D 导览' : '2.5D Story' },
     { id: 'jetting', label: zh ? '1. 出墨与着陆' : '1. Jet & Land' },
     { id: 'plan', label: zh ? '2. 打印方案' : '2. Print Plan' },
-    { id: 'leveling', label: zh ? '3. 铺展与流平' : '3. Spread & Level' },
+    { id: 'leveling', label: zh ? '3. 铺展与并合' : '3. Spread & Coalesce' },
     { id: 'overview', label: zh ? '科研图谱' : 'Research Visuals' },
   ];
 
@@ -109,11 +112,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         borderColor: 'var(--line)',
       }}
     >
-      {/* Left: Strong architectural brand wordmark */}
+      {/* Left: Brand wordmark returns to 2.5D Story landing page */}
       <button
         type="button"
-        onClick={() => onSelectStage('jetting')}
-        className="flex items-center gap-2 text-left shrink-0 focus:outline-none"
+        onClick={() => onSelectStage('story')}
+        title={zh ? '返回 2.5D 压电喷印物理导览首页' : 'Return to 2.5D Physics Story home'}
+        className="flex items-center gap-2 text-left shrink-0 focus:outline-none cursor-pointer"
       >
         <BrandEmblem size={22} />
         <span
@@ -124,10 +128,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </span>
       </button>
 
-      {/* Center: Connected segmented stage tabs (DemoLab non-button selection control) */}
+      {/* Center: Connected segmented stage tabs with first-class 2.5D Story entry */}
       <nav
         role="tablist"
-        aria-label={zh ? '三支柱因果阶段与科研图谱导航' : 'Causal stage and research visuals navigation'}
+        aria-label={zh ? '2.5D 导览、三支柱仿真阶段与科研图谱导航' : '2.5D story, causal stages, and research visuals navigation'}
         className="inline-flex items-center rounded-md p-0.5 border shrink-0"
         style={{
           backgroundColor: 'var(--surface-subtle)',
@@ -136,6 +140,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       >
         {stageTabs.map((tab) => {
           const active = activeStage === tab.id;
+          const isStory = tab.id === 'story';
           const isVisuals = tab.id === 'overview';
           return (
             <button
@@ -144,15 +149,21 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => onSelectStage(tab.id)}
-              className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 h-7 text-[12px] font-medium whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 h-7 text-[12px] font-medium whitespace-nowrap cursor-pointer"
               style={{
                 backgroundColor: active ? 'var(--surface)' : 'transparent',
-                color: active ? 'var(--ink)' : 'var(--muted)',
-                fontWeight: active ? 600 : 500,
+                color: active ? 'var(--ink)' : isStory ? 'var(--accent)' : 'var(--muted)',
+                fontWeight: active || isStory ? 600 : 500,
                 boxShadow: active ? 'var(--shadow-sm)' : 'none',
                 transition: 'background-color 160ms var(--ease-out), color 160ms var(--ease-out)',
               }}
             >
+              {isStory && (
+                <Layers
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: 'var(--accent)' }}
+                />
+              )}
               {isVisuals && (
                 <Compass
                   className="h-3.5 w-3.5 shrink-0"

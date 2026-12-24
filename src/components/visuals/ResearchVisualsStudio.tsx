@@ -132,7 +132,7 @@ export interface ResearchVisualsStudioProps {
   snapshot: CoupledTwinSnapshot;
   lang: Language;
   isNight: boolean;
-  onSelectStage: (stage: Exclude<ActiveStage, 'overview'>) => void;
+  onSelectStage: (stage: ActiveStage) => void;
 }
 
 export const ResearchVisualsStudio: React.FC<ResearchVisualsStudioProps> = ({
@@ -1003,13 +1003,14 @@ export const ResearchVisualsStudio: React.FC<ResearchVisualsStudioProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <a
-            href="./showcase.html"
+          <button
+            type="button"
+            onClick={() => onSelectStage('story')}
             className="ojt-btn h-7 !px-2 !py-0 !text-[12px]"
-            title={zh ? '打开独立 2.5D 视差原理展示页' : 'Open standalone 2.5D parallax physics story'}
+            title={zh ? '进入 2.5D 压电喷印视差物理导览页' : 'Open 2.5D parallax physics story'}
           >
-            <span>{zh ? '2.5D 原理' : '2.5D story'}</span>
-          </a>
+            <span>{zh ? '2.5D 导览' : '2.5D story'}</span>
+          </button>
 
           <button
             type="button"

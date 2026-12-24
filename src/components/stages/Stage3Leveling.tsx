@@ -1,17 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Box,
   Camera,
+  CircleDot,
   Crosshair,
-  Eye,
-  Layers,
   Pause,
   Play,
-  ZoomIn,
 } from 'lucide-react';
 import type {
   CoupledTwinSnapshot,
   LevelingFrameResult,
+  LevelingSpectralField,
   SubstratePresetId,
   TwinControlState,
 } from '../../contracts/index.ts';
@@ -34,6 +32,7 @@ import {
   renderCrossSectionProfileCanvas,
   renderFilmHeightMapCanvas,
   type FilmHoverCell,
+  type RoiDropletOverlayItem,
 } from '../viewports/filmHeightCanvasRenderer';
 import {
   createMicroFilmSceneHandles,
@@ -45,20 +44,20 @@ import {
   type MicroFilmSceneHandles,
 } from '../viewports/web3dMicroFilmFactory';
 import type { EngineeringDrawerSection } from './Stage1Jetting';
-import { Stage3ControlRail, getFilmRegimeLabel } from './Stage3ControlRail';
+import { Stage3ControlRail } from './Stage3ControlRail';
 import { Stage3KpiGrid, type PinnedLevelingBaseline } from './Stage3KpiGrid';
 import {
   LEVELING_LOG_SLIDER_MAX,
   LEVELING_MAX_MS,
-  computeWetVsPitchSummary,
+  computeAnisotropicCoalescenceDiagnostic,
+  computeInitialDisplayTimeMs,
   formatLevelingTimeLabel,
   formatOrchardTauCompact,
   logSliderPosToTMs,
   tMsToLogSliderPos,
 } from './stage3TimelineHelpers';
 
-export type Stage3Lens = 'film_profile' | 'landing_loupe' | 'web3d';
-export type Web3DScaleMode = 'micro' | 'macro';
+export type Stage3WorkspaceMode = 'coupled_workbench' | 'landing_loupe' | 'macro_wafer';
 
 export interface Stage3LevelingProps {
   snapshot: CoupledTwinSnapshot;
@@ -70,6 +69,49 @@ export interface Stage3LevelingProps {
   isNight: boolean;
 }
 
+/**
+ * Ensures toggling between X-cross and Y-bridge slices snaps onto a wet droplet spine
+ * near `preferredIdx` rather than landing inside an empty dry trench at center X=0.
+ */
+function findNearestWetSliceIndex(
+  field: LevelingSpectralField,
+  axis: 'x' | 'y',
+  preferredIdx: number
+): number {
+  const n = Math.max(1, field.gridN);
+  const start = clampSliceIndex(preferredIdx, n);
+  if (field.filmRegime === 'empty' || field.h0Nm.length !== n * n) return start;
+
+  const scoreLine = (idx: number): number => {
+    let wetSum = 0;
+    if (axis === 'x') {
+      const off = idx * n;
+      for (let c = 0; c < n; c += 1) wetSum += field.h0Nm[off + c];
+    } else {
+      for (let r = 0; r < n; r += 1) wetSum += field.h0Nm[r * n + idx];
+    }
+    return wetSum;
+  };
+
+  if (scoreLine(start) > 50 * n) return start;
+
+  let bestIdx = start;
+  let bestScore = scoreLine(start);
+  for (let radius = 1; radius <= 18; radius += 1) {
+    for (const sign of [-1, 1]) {
+      const cand = start + sign * radius;
+      if (cand < 0 || cand >= n) continue;
+      const s = scoreLine(cand);
+      if (s > bestScore * 1.15 && s > 20 * n) {
+        bestScore = s;
+        bestIdx = cand;
+      }
+    }
+    if (bestScore > 250 * n) break;
+  }
+  return bestIdx;
+}
+
 export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   snapshot,
   controls,
@@ -79,11 +121,18 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   lang,
   isNight,
 }) => {
-  const [activeLens, setActiveLens] = useState<Stage3Lens>('film_profile');
-  const [web3dScale, setWeb3dScale] = useState<Web3DScaleMode>('micro');
-  const [microCam, setMicroCam] = useState<MicroFilmCameraPreset>('iso');
+  const { substrate, swathPlan, scale4, impactSpreading, levelingField, bmpSummary } = snapshot;
 
-  const [tMs, setTMs] = useState<number>(250);
+  const [workspaceMode, setWorkspaceMode] = useState<Stage3WorkspaceMode>('coupled_workbench');
+  const [microCam, setMicroCam] = useState<MicroFilmCameraPreset>('iso');
+  const [showDropletOverlay, setShowDropletOverlay] = useState<boolean>(true);
+
+  const [tMs, setTMs] = useState<number>(() =>
+    computeInitialDisplayTimeMs(
+      levelingField.characteristicLevelingTimeMs,
+      levelingField.filmRegime
+    )
+  );
   const [playing, setPlaying] = useState<boolean>(false);
   const [dryCured, setDryCured] = useState<boolean>(false);
   const [coffeeRingEnabled, setCoffeeRingEnabled] = useState<boolean>(false);
@@ -99,10 +148,10 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   const microContainerRef = useRef<HTMLDivElement | null>(null);
   const microHandlesRef = useRef<MicroFilmSceneHandles | null>(null);
   const draggingCrosshairRef = useRef<boolean>(false);
+  const prevTauRef = useRef<number>(levelingField.characteristicLevelingTimeMs);
 
   const zh = lang === 'zh';
   const resolvedTheme: ResolvedTheme = isNight ? 'dark' : 'light';
-  const { substrate, swathPlan, scale4, impactSpreading, levelingField } = snapshot;
 
   const canCoffeeRing = substrate.nonVolatileSolidsRatio < 0.98;
   const effectiveCoffeeRing = canCoffeeRing && coffeeRingEnabled;
@@ -110,8 +159,60 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     swathPlan.passCount > 1 && substrate.nonVolatileSolidsRatio < 0.9999;
   const interPassPinningEnabled = controls.interPassPinningEnabled !== false;
 
+  // Keep observation timestamp aligned to active capillary timescale when tau shifts by > 6x
+  useEffect(() => {
+    const nextTau = levelingField.characteristicLevelingTimeMs;
+    const prevTau = prevTauRef.current;
+    prevTauRef.current = nextTau;
+    if (dryCured || playing) return;
+    if (
+      nextTau > 0 &&
+      (prevTau <= 0 || nextTau / Math.max(1e-6, prevTau) > 6 || prevTau / nextTau > 6)
+    ) {
+      const autoT = computeInitialDisplayTimeMs(nextTau, levelingField.filmRegime);
+      setTMs(autoT);
+    }
+  }, [dryCured, levelingField.characteristicLevelingTimeMs, levelingField.filmRegime, playing]);
+
+  const roiDroplets: readonly RoiDropletOverlayItem[] = useMemo(() => {
+    const halfPatchUm = levelingField.patchSizeMm * 500;
+    const activeConcurrencyRatio = Math.max(0, Math.min(1, controls.activeConcurrencyPct / 100));
+    const out: RoiDropletOverlayItem[] = [];
+    for (let i = 0; i < scale4.dots.length; i += 1) {
+      const d = scale4.dots[i];
+      if (!(d.volumePl > 1e-5)) continue;
+      const rWetUm =
+        d.footprintRadiusUm > 0.1
+          ? d.footprintRadiusUm
+          : substrate.evaluateDropletWetting(d.volumePl, { activeConcurrencyRatio })
+              .wetFootprintRadiusUm;
+      const xUm = d.xMm * 1000;
+      const yUm = d.yMm * 1000;
+      if (
+        xUm + rWetUm < -halfPatchUm ||
+        xUm - rWetUm > halfPatchUm ||
+        yUm + rWetUm < -halfPatchUm ||
+        yUm - rWetUm > halfPatchUm
+      ) {
+        continue;
+      }
+      out.push({
+        xUm,
+        yUm,
+        rWetUm,
+        passIndex: d.passIndex,
+        isSatellite: d.isSatellite,
+      });
+    }
+    return out;
+  }, [controls.activeConcurrencyPct, levelingField.patchSizeMm, scale4.dots, substrate]);
+
   const fieldRef = useRef(levelingField);
   fieldRef.current = levelingField;
+  const roiDropletsRef = useRef(roiDroplets);
+  roiDropletsRef.current = roiDroplets;
+  const showOverlayRef = useRef(showDropletOverlay);
+  showOverlayRef.current = showDropletOverlay;
   const tMsRef = useRef(tMs);
   const logPosRef = useRef(tMsToLogSliderPos(tMs));
   const dryCuredRef = useRef(dryCured);
@@ -126,10 +227,8 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   sliceIndexRef.current = sliceIndex;
   const hoverCellRef = useRef(hoverCell);
   hoverCellRef.current = hoverCell;
-  const activeLensRef = useRef(activeLens);
-  activeLensRef.current = activeLens;
-  const web3dScaleRef = useRef(web3dScale);
-  web3dScaleRef.current = web3dScale;
+  const workspaceModeRef = useRef(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
   const themeRef = useRef(resolvedTheme);
   themeRef.current = resolvedTheme;
   const zhRef = useRef(zh);
@@ -181,7 +280,11 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
           sliceIndexRef.current,
           hoverCellRef.current,
           pal,
-          { zh: zhRef.current }
+          {
+            zh: zhRef.current,
+            showDropletOverlay: showOverlayRef.current,
+            roiDroplets: roiDropletsRef.current,
+          }
         );
         ctx.restore();
       }
@@ -220,7 +323,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   };
 
   useEffect(() => {
-    if (activeLens !== 'film_profile') return;
+    if (workspaceMode !== 'coupled_workbench') return;
     const redrawCurrent = () => {
       const latestFrame = evaluateLevelingAtTime(fieldRef.current, tMsRef.current, {
         coffeeRingEnabled: coffeeRingRef.current,
@@ -235,14 +338,28 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     if (mapCanvasRef.current) ro.observe(mapCanvasRef.current);
     if (profileCanvasRef.current) ro.observe(profileCanvasRef.current);
     return () => ro.disconnect();
-  }, [activeLens]);
+  }, [workspaceMode]);
 
   useEffect(() => {
-    if (activeLens !== 'film_profile' || playing) return;
+    if (workspaceMode !== 'coupled_workbench' || playing) return;
     tMsRef.current = tMs;
     logPosRef.current = tMsToLogSliderPos(tMs);
     draw2DLensCanvases(frame, profile);
-  }, [activeLens, baseline, frame, hoverCell, playing, profile, resolvedTheme, sliceAxis, sliceIndex, tMs, zh]);
+  }, [
+    baseline,
+    frame,
+    hoverCell,
+    playing,
+    profile,
+    resolvedTheme,
+    roiDroplets,
+    showDropletOverlay,
+    sliceAxis,
+    sliceIndex,
+    tMs,
+    workspaceMode,
+    zh,
+  ]);
 
   const microCamRef = useRef(microCam);
   microCamRef.current = microCam;
@@ -250,7 +367,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   isNightRef.current = isNight;
 
   useEffect(() => {
-    if (activeLens !== 'web3d' || web3dScale !== 'micro') return;
+    if (workspaceMode !== 'coupled_workbench') return;
     const container = microContainerRef.current;
     if (!container) return;
 
@@ -272,47 +389,36 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         ? new ResizeObserver(() => {
             if (!microContainerRef.current || !microHandlesRef.current) return;
             const w = Math.max(240, microContainerRef.current.clientWidth);
-            const h = Math.max(200, microContainerRef.current.clientHeight);
+            const h = Math.max(180, microContainerRef.current.clientHeight);
             microHandlesRef.current.camera.aspect = w / h;
             microHandlesRef.current.camera.updateProjectionMatrix();
             microHandlesRef.current.renderer.setSize(w, h);
+            microHandlesRef.current.requestRender();
           })
         : null;
     ro?.observe(container);
 
-    let rafId = 0;
-    const renderLoop = () => {
-      const hdl = microHandlesRef.current;
-      if (hdl) {
-        hdl.controls.update();
-        hdl.renderer.render(hdl.scene, hdl.camera);
-      }
-      rafId = requestAnimationFrame(renderLoop);
-    };
-    rafId = requestAnimationFrame(renderLoop);
-
     return () => {
-      cancelAnimationFrame(rafId);
       ro?.disconnect();
       microHandlesRef.current = null;
       disposeMicroFilmSceneHandles(handles);
     };
-  }, [activeLens, web3dScale]);
+  }, [workspaceMode]);
 
   useEffect(() => {
     const handles = microHandlesRef.current;
-    if (!handles || activeLens !== 'web3d' || web3dScale !== 'micro') return;
+    if (!handles || workspaceMode !== 'coupled_workbench') return;
     updateMicroFilmTheme(handles, isNight);
-  }, [activeLens, isNight, web3dScale]);
+  }, [isNight, workspaceMode]);
 
   useEffect(() => {
     const handles = microHandlesRef.current;
-    if (!handles || activeLens !== 'web3d' || web3dScale !== 'micro' || playing) return;
+    if (!handles || workspaceMode !== 'coupled_workbench' || playing) return;
     updateMicroFilmGeometry(handles, levelingField, frame, {
       axis: sliceAxis,
       index: sliceIndex,
     });
-  }, [activeLens, frame, isNight, levelingField, playing, sliceAxis, sliceIndex, web3dScale]);
+  }, [frame, isNight, levelingField, playing, sliceAxis, sliceIndex, workspaceMode]);
 
   useEffect(() => {
     if (!playing) return;
@@ -324,7 +430,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
       const dtS = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
 
-      let nextPos = logPosRef.current + dtS * 145;
+      let nextPos = logPosRef.current + dtS * 125;
       if (nextPos > LEVELING_LOG_SLIDER_MAX) nextPos = 0;
       logPosRef.current = nextPos;
       const nextT = logSliderPosToTMs(nextPos);
@@ -335,17 +441,14 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         dryCured: dryCuredRef.current,
       });
 
-      if (activeLensRef.current === 'film_profile') {
+      if (workspaceModeRef.current === 'coupled_workbench') {
         draw2DLensCanvases(animFrame);
-      } else if (
-        activeLensRef.current === 'web3d' &&
-        web3dScaleRef.current === 'micro' &&
-        microHandlesRef.current
-      ) {
-        updateMicroFilmGeometry(microHandlesRef.current, fieldRef.current, animFrame, {
-          axis: sliceAxisRef.current,
-          index: sliceIndexRef.current,
-        });
+        if (microHandlesRef.current) {
+          updateMicroFilmGeometry(microHandlesRef.current, fieldRef.current, animFrame, {
+            axis: sliceAxisRef.current,
+            index: sliceIndexRef.current,
+          });
+        }
       }
 
       if (now - lastUiSyncTs >= 65) {
@@ -396,6 +499,22 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     setPlaying(false);
   };
 
+  const handleSwitchSliceAxis = (nextAxis: 'x' | 'y') => {
+    setSliceAxis(nextAxis);
+    setSliceIndex((prev) => findNearestWetSliceIndex(levelingField, nextAxis, prev));
+  };
+
+  const handleQuickCloseDryTrenches = () => {
+    const waferPreset = getSubstratePresetById('plasma_primed_wafer');
+    onChangeControls({
+      latticeMode: 'hex',
+      passCountOverride: 4,
+      substratePresetId: 'plasma_primed_wafer',
+      contactAngleDeg: waferPreset.contactAngleDeg,
+      precursorSuperspreadGain: waferPreset.precursorSuperspreadGain,
+    });
+  };
+
   const updateCrosshairFromPointer = (clientX: number, clientY: number, clamped: boolean) => {
     const canvas = mapCanvasRef.current;
     if (!canvas) return;
@@ -422,10 +541,10 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     handles.renderer.render(handles.scene, handles.camera);
     const a = document.createElement('a');
     a.href = handles.renderer.domElement.toDataURL('image/png');
-    a.download = `openjettwin_microfilm_${snapshot.preset.preset_id}_t${Math.round(tMs)}ms.png`;
+    a.download = `openjettwin_microfilm_${snapshot.preset.preset_id}_t${Math.round(tMs * 1000)}us.png`;
     a.click();
-    setSnapToast(zh ? '已导出微观液膜 PNG' : 'Exported PNG');
-    setTimeout(() => setSnapToast(null), 2500);
+    setSnapToast(zh ? '已导出 3D 液膜 PNG' : 'Exported PNG');
+    setTimeout(() => setSnapToast(null), 2400);
   };
 
   const sliderPos = tMsToLogSliderPos(tMs);
@@ -452,16 +571,29 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
       ? levelingField.meanWetDiameterUm
       : 2 * scale4.wetFootprintRadiusUm;
   const pitchUm = levelingField.meanPitchUm;
-  const { ratio: wetPitchRatio, isUnderCoalesced } = computeWetVsPitchSummary(dWetUm, pitchUm);
+  const colSpacingUm = swathPlan.colSpacingMm * 1000;
 
-  const regimeBadgeClass =
-    levelingField.filmRegime === 'continuous_film'
-      ? 'ojt-pill-sage'
-      : levelingField.filmRegime === 'partial_coalescence'
-        ? 'ojt-pill-accent'
-        : levelingField.filmRegime === 'isolated_pinned_caps'
-          ? 'ojt-pill-sand'
-          : 'ojt-pill-alert';
+  const coalescenceDiag = useMemo(
+    () =>
+      computeAnisotropicCoalescenceDiagnostic({
+        meanWetDiameterUm: dWetUm,
+        meanPitchUm: pitchUm,
+        colSpacingUm,
+        latticeMode: swathPlan.latticeMode,
+        wettedCoveragePct: levelingField.wettedCoveragePct,
+        coalescenceConnectivityPct: levelingField.coalescenceConnectivityPct,
+        filmRegime: levelingField.filmRegime,
+      }),
+    [
+      colSpacingUm,
+      dWetUm,
+      levelingField.coalescenceConnectivityPct,
+      levelingField.filmRegime,
+      levelingField.wettedCoveragePct,
+      pitchUm,
+      swathPlan.latticeMode,
+    ]
+  );
 
   const displayCell = hoverCell ?? {
     row: sliceAxis === 'x' ? clampSliceIndex(sliceIndex, levelingField.gridN) : 64,
@@ -471,16 +603,52 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   const halfPatchUm = levelingField.patchSizeMm * 500;
   const cellXUm = -halfPatchUm + (displayCell.col + 0.5) * levelingField.dxUm;
   const cellYUm = -halfPatchUm + (displayCell.row + 0.5) * levelingField.dxUm;
-  const cellH0 = levelingField.h0Nm[cellIdx] ?? 0;
   const cellHWet = frame.wetHeightNm[cellIdx] ?? 0;
   const cellHDry = frame.dryHeightNm[cellIdx] ?? 0;
 
   const tauLabel =
     levelingField.filmRegime === 'isolated_pinned_caps'
-      ? zh ? '未并合钉扎' : 'Pinned'
+      ? zh
+        ? '钉扎'
+        : 'Pinned'
       : formatOrchardTauCompact(levelingField.characteristicLevelingTimeMs);
 
   const lockPct = (levelingField.interPassPinningLockRatio * 100).toFixed(0);
+  const hasCustomPattern = Boolean(bmpSummary || controls.importedJob);
+
+  const modeSelector = (
+    <div className="ojt-segmented shrink-0">
+      {(
+        [
+          {
+            id: 'coupled_workbench',
+            label: zh ? '并合联视' : 'Workbench',
+          },
+          {
+            id: 'landing_loupe',
+            label: zh ? '6× 微距' : '6× Loupe',
+          },
+          {
+            id: 'macro_wafer',
+            label: zh ? '10mm 台架' : '10mm Wafer',
+          },
+        ] as const
+      ).map((item) => {
+        const active = workspaceMode === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setWorkspaceMode(item.id)}
+            className={`ojt-seg-btn !min-h-[23px] !px-2 !text-[11px] ${active ? 'is-active' : ''}`}
+          >
+            {item.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
@@ -488,7 +656,9 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         controls={controls}
         substrate={substrate}
         levelingField={levelingField}
+        latticeMode={swathPlan.latticeMode}
         passCount={swathPlan.passCount}
+        hasCustomPattern={hasCustomPattern}
         dWetUm={dWetUm}
         tMs={tMs}
         sliderPos={sliderPos}
@@ -500,7 +670,6 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         canInterPassPinning={canInterPassPinning}
         interPassPinningEnabled={interPassPinningEnabled}
         lockPct={lockPct}
-        regimeBadgeClass={regimeBadgeClass}
         baseline={baseline}
         onPinBaseline={handlePinBaseline}
         onClearBaseline={() => setBaseline(null)}
@@ -518,376 +687,243 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
         zh={zh}
       />
 
-      {/* Hero Workspace */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
-        <div className="ojt-card shrink-0 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
-          <div
-            className="flex items-center rounded-md border p-0.5 gap-0.5"
-            style={{
-              backgroundColor: 'var(--surface-subtle)',
-              borderColor: 'var(--line-strong)',
-            }}
-          >
-            {(
-              [
-                {
-                  id: 'film_profile',
-                  label: zh ? '2D 膜厚与剖面' : '2D Film & Profile',
-                  Icon: Layers,
-                },
-                {
-                  id: 'landing_loupe',
-                  label: zh ? '6× 落点微距' : '6× Landing Loupe',
-                  Icon: ZoomIn,
-                },
-                {
-                  id: 'web3d',
-                  label: zh ? 'Web3D 液膜' : 'Web3D Liquid Film',
-                  Icon: Box,
-                },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = activeLens === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setActiveLens(id)}
-                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--surface)',
-                          color: 'var(--accent)',
-                          boxShadow: 'var(--shadow-sm)',
-                        }
-                      : { color: 'var(--ink-secondary)' }
-                  }
-                >
-                  <Icon className="h-3 w-3" />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
+      {/* Simultaneous Coupled Multi-Scale Workbench */}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        {workspaceMode === 'coupled_workbench' && (
+          <div className="flex-1 min-h-0 grid grid-cols-12 gap-2.5">
+            {/* LEFT 6 COLS: High-DPI 2D Optical Relief & 2R Bridge Map + Anisotropic Coalescence Gauge & KPI Matrix */}
+            <div className="col-span-6 min-h-0 flex flex-col gap-2">
+              <section className="flex-1 min-h-0 ojt-card flex flex-col overflow-hidden">
+                <div className="ojt-viewport-head shrink-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="ojt-segmented">
+                      <button
+                        type="button"
+                        aria-pressed={sliceAxis === 'x'}
+                        onClick={() => handleSwitchSliceAxis('x')}
+                        className={`ojt-seg-btn !min-h-[22px] !px-2 !text-[11px] ${sliceAxis === 'x' ? 'is-active' : ''}`}
+                        title={zh ? '沿 X 向切过跨行干沟与条带' : 'Slice across X swaths'}
+                      >
+                        {zh ? 'X 跨行' : 'X-Cross'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={sliceAxis === 'y'}
+                        onClick={() => handleSwitchSliceAxis('y')}
+                        className={`ojt-seg-btn !min-h-[22px] !px-2 !text-[11px] ${sliceAxis === 'y' ? 'is-active' : ''}`}
+                        title={zh ? '沿 Y 向顺着并合液桥轴线切剖鞍谷波纹' : 'Slice along Y coalescing droplet bridges'}
+                      >
+                        {zh ? 'Y 顺桥' : 'Y-Bridge'}
+                      </button>
+                    </div>
 
-          <div className="flex items-center gap-1.5 text-[10.5px] font-mono ojt-tabular shrink-0">
-            <span className={`px-2 py-0.5 font-semibold ${regimeBadgeClass}`}>
-              {getFilmRegimeLabel(levelingField.filmRegime, zh)}
-            </span>
-            <span
-              className={`px-2 py-0.5 font-semibold ${
-                isUnderCoalesced ? 'ojt-pill-sand' : 'ojt-pill-sage'
-              }`}
-            >
-              2R={dWetUm.toFixed(0)}µm {isUnderCoalesced ? '<' : '≥'} a={pitchUm.toFixed(0)}µm
-            </span>
-            {levelingField.passDepositionMode === 'sequential' ? (
-              <span className="px-2 py-0.5 font-semibold ojt-pill-accent">
-                Seq μ={(levelingField.effectiveViscosityMpaS ?? levelingField.muMpaS).toFixed(1)}mPa·s
-              </span>
-            ) : (
-              canInterPassPinning && (
-                <span
-                  className={`px-2 py-0.5 font-semibold ${
-                    interPassPinningEnabled && levelingField.interPassPinningLockRatio > 0.05
-                      ? 'ojt-pill-sand'
-                      : 'ojt-pill-accent'
-                  }`}
-                >
-                  {interPassPinningEnabled
-                    ? `Wet-on-Pinned ${lockPct}%`
-                    : zh ? '钉扎已关闭' : 'Pinning Off'}
-                </span>
-              )
-            )}
-          </div>
-        </div>
-
-        {/* Lens 1: SIDE-BY-SIDE 12-Col One-Screen Layout */}
-        {activeLens === 'film_profile' && (
-          <div className="flex-1 min-h-0 grid grid-cols-12 gap-2">
-            <section className="col-span-7 min-h-0 ojt-card flex flex-col overflow-hidden">
-              <div className="ojt-viewport-head shrink-0 px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px]">
-                <div className="flex items-center gap-1 shrink-0">
-                  <div
-                    className="inline-flex rounded border p-0.5"
-                    style={{
-                      backgroundColor: 'var(--surface-subtle)',
-                      borderColor: 'var(--line-strong)',
-                    }}
-                  >
                     <button
                       type="button"
-                      onClick={() => setSliceAxis('x')}
-                      className="px-1.5 py-0.2 rounded text-[10px] font-semibold transition"
-                      style={
-                        sliceAxis === 'x'
-                          ? { backgroundColor: 'var(--surface)', color: 'var(--accent)' }
-                          : { color: 'var(--muted)' }
+                      onClick={() =>
+                        setSliceIndex(findNearestWetSliceIndex(levelingField, sliceAxis, 64))
                       }
+                      className="ojt-btn !px-2 !py-0.5 !text-[11px]"
+                      title={zh ? '剖线对准中心液桥脊线' : 'Snap crosshair to central wet spine'}
                     >
-                      {zh ? 'X 剖线' : 'X-Slice'}
+                      <Crosshair className="h-3 w-3" />
+                      <span>{zh ? '居中' : 'Center'}</span>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => setSliceAxis('y')}
-                      className="px-1.5 py-0.2 rounded text-[10px] font-semibold transition"
-                      style={
-                        sliceAxis === 'y'
-                          ? { backgroundColor: 'var(--surface)', color: 'var(--accent)' }
-                          : { color: 'var(--muted)' }
+                      aria-pressed={showDropletOverlay}
+                      onClick={() => setShowDropletOverlay((v) => !v)}
+                      className={`ojt-btn !px-2 !py-0.5 !text-[11px] ${showDropletOverlay ? 'ojt-btn-primary' : ''}`}
+                      title={
+                        zh
+                          ? '叠加显示落点中心、平衡湿斑 2R 圆环与相邻液桥轴线'
+                          : 'Overlay droplet centers, equilibrium 2R rings, and coalesced liquid-bridge axes'
                       }
                     >
-                      {zh ? 'Y 剖线' : 'Y-Slice'}
+                      <CircleDot className="h-3 w-3" />
+                      <span>{zh ? '2R 液桥' : '2R Bridges'}</span>
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSliceIndex(64)}
-                    className="ojt-btn !px-1.5 !py-0.2 !text-[10px]"
-                    title={zh ? '居中剖线' : 'Center crosshair'}
+
+                  <div
+                    className="text-[11px] ojt-tabular truncate"
+                    style={{ color: 'var(--muted)' }}
                   >
-                    <Crosshair className="h-2.5 w-2.5" />
-                    <span>{zh ? '居中' : 'Center'}</span>
-                  </button>
+                    ({cellXUm.toFixed(0)}, {cellYUm.toFixed(0)}) µm · h={cellHWet.toFixed(0)} · dry={cellHDry.toFixed(0)} nm
+                  </div>
                 </div>
 
-                <div className="font-mono text-[10px] ojt-tabular truncate" style={{ color: 'var(--ink-secondary)' }}>
-                  ({cellXUm.toFixed(0)}, {cellYUm.toFixed(0)})µm · h₀={cellH0.toFixed(0)} · h(t)={cellHWet.toFixed(0)} · dry={cellHDry.toFixed(0)} nm
+                <div className="flex-1 min-h-0 relative">
+                  <canvas
+                    ref={mapCanvasRef}
+                    onPointerDown={(e) => {
+                      draggingCrosshairRef.current = true;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      updateCrosshairFromPointer(e.clientX, e.clientY, true);
+                    }}
+                    onPointerMove={(e) => {
+                      updateCrosshairFromPointer(
+                        e.clientX,
+                        e.clientY,
+                        draggingCrosshairRef.current
+                      );
+                    }}
+                    onPointerUp={() => {
+                      draggingCrosshairRef.current = false;
+                    }}
+                    onPointerCancel={() => {
+                      draggingCrosshairRef.current = false;
+                    }}
+                    onPointerLeave={() => {
+                      if (!draggingCrosshairRef.current) setHoverCell(null);
+                    }}
+                    className="w-full h-full cursor-crosshair block"
+                  />
                 </div>
-              </div>
-
-              <div className="flex-1 min-h-0 relative">
-                <canvas
-                  ref={mapCanvasRef}
-                  onPointerDown={(e) => {
-                    draggingCrosshairRef.current = true;
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    updateCrosshairFromPointer(e.clientX, e.clientY, true);
-                  }}
-                  onPointerMove={(e) => {
-                    updateCrosshairFromPointer(
-                      e.clientX,
-                      e.clientY,
-                      draggingCrosshairRef.current
-                    );
-                  }}
-                  onPointerUp={() => {
-                    draggingCrosshairRef.current = false;
-                  }}
-                  onPointerCancel={() => {
-                    draggingCrosshairRef.current = false;
-                  }}
-                  onPointerLeave={() => {
-                    if (!draggingCrosshairRef.current) setHoverCell(null);
-                  }}
-                  className="w-full h-full cursor-crosshair block"
-                />
-              </div>
-            </section>
-
-            {/* Right 5 Cols: 1D Cross-Section Profile + Modular 2x3 KPI Grid */}
-            <div className="col-span-5 min-h-0 flex flex-col gap-2">
-              <section className="flex-[55] min-h-0 ojt-card flex flex-col overflow-hidden">
-                <canvas ref={profileCanvasRef} className="w-full h-full flex-1 min-h-0 block" />
               </section>
 
               <Stage3KpiGrid
                 levelingField={levelingField}
                 frame={frame}
                 impactSpreading={impactSpreading}
+                coalescenceDiag={coalescenceDiag}
+                mainDropDiameterUm={scale4.mainDropDiameterUm}
                 baseline={baseline}
                 dWetUm={dWetUm}
                 pitchUm={pitchUm}
-                wetPitchRatio={wetPitchRatio}
-                isUnderCoalesced={isUnderCoalesced}
                 tauLabel={tauLabel}
-                canInterPassPinning={canInterPassPinning}
-                lockPct={lockPct}
+                onQuickCloseDryTrenches={!hasCustomPattern ? handleQuickCloseDryTrenches : undefined}
                 zh={zh}
+              />
+            </div>
+
+            {/* RIGHT 6 COLS: Live 3D Micro-Film Meniscus Surface + Synchronized 1D Liquid-Bridge Cross-Section */}
+            <div className="col-span-6 min-h-0 flex flex-col gap-2">
+              <section className="flex-[54] min-h-0 ojt-card flex flex-col overflow-hidden">
+                <div className="ojt-viewport-head shrink-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-semibold whitespace-nowrap" style={{ color: 'var(--ink)' }}>
+                      {zh ? '3D 液膜曲面' : '3D Film'}
+                    </span>
+
+                    <div className="ojt-segmented shrink-0">
+                      {(
+                        [
+                          { id: 'iso', label: zh ? '等轴' : 'Iso' },
+                          { id: 'cross_section', label: zh ? '侧视' : 'Side' },
+                          { id: 'top_down', label: zh ? '俯视' : 'Top' },
+                        ] as const
+                      ).map((cam) => {
+                        const active = microCam === cam.id;
+                        return (
+                          <button
+                            key={cam.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setMicroCam(cam.id);
+                              if (microHandlesRef.current) {
+                                setMicroFilmCameraPreset(microHandlesRef.current, cam.id);
+                              }
+                            }}
+                            className={`ojt-seg-btn !min-h-[22px] !px-1.5 !text-[10.5px] ${active ? 'is-active' : ''}`}
+                          >
+                            {cam.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {modeSelector}
+                  </div>
+                </div>
+
+                <div className="flex-1 min-h-0 relative">
+                  <div
+                    ref={microContainerRef}
+                    className="absolute inset-0 cursor-grab active:cursor-grabbing"
+                  />
+
+                  <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={togglePlayback}
+                      className="ojt-hud-glass inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                      style={{ color: 'var(--ink)' }}
+                    >
+                      {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                      <span className="ojt-tabular">{timeDisplay}</span>
+                    </button>
+                  </div>
+
+                  <div className="absolute bottom-2 right-2 flex items-center gap-1.5">
+                    {snapToast && (
+                      <span className="ojt-hud-glass ojt-pill-sage px-2 py-0.5 text-[10.5px] font-medium">
+                        {snapToast}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={captureMicroPng}
+                      className="ojt-hud-glass inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] font-medium cursor-pointer"
+                      style={{ color: 'var(--ink)' }}
+                    >
+                      <Camera className="h-3 w-3" />
+                      <span>PNG</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="flex-[46] min-h-0 ojt-card flex flex-col overflow-hidden">
+                <canvas ref={profileCanvasRef} className="w-full h-full flex-1 min-h-0 block" />
+              </section>
+            </div>
+          </div>
+        )}
+
+        {workspaceMode === 'landing_loupe' && (
+          <div className="flex-1 min-h-0 flex flex-col gap-2">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-1">
+              <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink)' }}>
+                {zh ? '6× 亚微米着陆点阵与边缘湿斑检测' : '6× Sub-micron landing dots & edge wetting loupe'}
+              </span>
+              {modeSelector}
+            </div>
+            <div className="flex-1 min-h-0 flex flex-col">
+              <Viewport3DotMatrix
+                snapshot={snapshot}
+                lang={lang}
+                resolvedTheme={resolvedTheme}
+                defaultViewMode="edge_loupe"
+                onPatchControls={onChangeControls}
+                onToggleAbcCompensation={() =>
+                  onChangeControls({
+                    abcPhaseCompensation: !(controls.abcPhaseCompensation ?? true),
+                  })
+                }
               />
             </div>
           </div>
         )}
 
-        {/* Lens 2: Sub-micron Landing Dots & 6× Loupe */}
-        {activeLens === 'landing_loupe' && (
-          <div className="flex-1 min-h-0 flex flex-col">
-            <Viewport3DotMatrix
-              snapshot={snapshot}
-              lang={lang}
-              resolvedTheme={resolvedTheme}
-              defaultViewMode="edge_loupe"
-              onPatchControls={onChangeControls}
-              onToggleAbcCompensation={() =>
-                onChangeControls({
-                  abcPhaseCompensation: !(controls.abcPhaseCompensation ?? true),
-                })
-              }
-            />
-          </div>
-        )}
-
-        {/* Lens 3: Two-Scale Web3D (Micro Film vs Macro Wafer & Gantry) */}
-        {activeLens === 'web3d' && (
-          <div className="flex-1 min-h-0 flex flex-col gap-1.5">
+        {workspaceMode === 'macro_wafer' && (
+          <div className="flex-1 min-h-0 flex flex-col gap-2">
             <div className="shrink-0 flex items-center justify-between gap-2 px-1">
-              <div
-                className="inline-flex rounded-md border p-0.5 gap-0.5"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  borderColor: 'var(--line-strong)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setWeb3dScale('micro')}
-                  className="px-2 py-0.5 rounded text-[11px] font-semibold transition"
-                  style={
-                    web3dScale === 'micro'
-                      ? {
-                          backgroundColor: 'var(--surface)',
-                          color: 'var(--accent)',
-                          boxShadow: 'var(--shadow-sm)',
-                        }
-                      : { color: 'var(--ink-secondary)' }
-                  }
-                >
-                  {zh
-                    ? `微观液膜 (${levelingField.patchSizeMm.toFixed(2)} mm)`
-                    : `Micro Film (${levelingField.patchSizeMm.toFixed(2)} mm)`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWeb3dScale('macro')}
-                  className="px-2 py-0.5 rounded text-[11px] font-semibold transition"
-                  style={
-                    web3dScale === 'macro'
-                      ? {
-                          backgroundColor: 'var(--surface)',
-                          color: 'var(--accent)',
-                          boxShadow: 'var(--shadow-sm)',
-                        }
-                      : { color: 'var(--ink-secondary)' }
-                  }
-                >
-                  {zh ? '整机晶圆台架 (10 mm)' : 'Macro Wafer (10 mm)'}
-                </button>
-              </div>
-              <span className="font-mono text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
-                {web3dScale === 'micro'
-                  ? zh
-                    ? '128×128 实时流平曲面 · 同步对数时间轴'
-                    : '128×128 morphing film · synced to t'
-                  : zh
-                    ? '宏观测评：真行距多排喷嘴 + 接触角球冠 + ROI 框'
-                    : 'Macro: multi-row rails + θ_c caps + ROI box'}
+              <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink)' }}>
+                {zh ? '10 mm 整机晶圆台架与多排喷嘴飞行全景' : '10 mm Macro wafer stage & multi-row droplet flight'}
               </span>
+              {modeSelector}
             </div>
-
-            {web3dScale === 'micro' ? (
-              <section className="ojt-card flex-1 min-h-0 relative overflow-hidden">
-                <div
-                  ref={microContainerRef}
-                  className="absolute inset-0 cursor-grab active:cursor-grabbing"
-                />
-
-                <div className="ojt-hud-glass absolute top-2 left-2 flex flex-wrap items-center gap-1 rounded-lg px-2 py-1 text-[10px]">
-                  <button
-                    type="button"
-                    onClick={togglePlayback}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition"
-                    style={{
-                      backgroundColor: 'var(--accent-soft)',
-                      border: '1px solid var(--accent-border)',
-                      color: 'var(--accent)',
-                    }}
-                  >
-                    {playing ? <Pause className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5" />}
-                    <span>{playing ? (zh ? '演化中' : 'Playing') : zh ? '已暂停' : 'Paused'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSliceAxis((a) => (a === 'x' ? 'y' : 'x'))}
-                    className="rounded px-1.5 py-0.5 font-mono font-medium border transition"
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line-strong)',
-                      color: 'var(--ink)',
-                    }}
-                  >
-                    {sliceAxis === 'x' ? (zh ? 'X 剖线' : 'X-Slice') : zh ? 'Y 剖线' : 'Y-Slice'}
-                  </button>
-
-                  <Eye className="h-3 w-3 ml-0.5" style={{ color: 'var(--muted)' }} />
-                  {(
-                    [
-                      { id: 'iso', label: zh ? '等轴测' : 'Iso' },
-                      { id: 'cross_section', label: zh ? '截面' : 'Slice' },
-                      { id: 'top_down', label: zh ? '俯视' : 'Top' },
-                    ] as const
-                  ).map((cam) => {
-                    const active = microCam === cam.id;
-                    return (
-                      <button
-                        key={cam.id}
-                        type="button"
-                        onClick={() => {
-                          setMicroCam(cam.id);
-                          if (microHandlesRef.current) {
-                            setMicroFilmCameraPreset(microHandlesRef.current, cam.id);
-                          }
-                        }}
-                        className="rounded px-1.5 py-0.5 font-medium transition"
-                        style={
-                          active
-                            ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }
-                            : { color: 'var(--ink-secondary)' }
-                        }
-                      >
-                        {cam.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="absolute top-2 right-2 flex items-center gap-1.5">
-                  {snapToast && (
-                    <span className="ojt-hud-glass ojt-pill-sage px-2 py-0.5 text-[10px] font-medium">
-                      {snapToast}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={captureMicroPng}
-                    className="ojt-btn !px-2 !py-0.5 !text-[10px]"
-                  >
-                    <Camera className="h-3 w-3" />
-                    <span>PNG</span>
-                  </button>
-                </div>
-
-                <div
-                  className="ojt-hud-glass absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-[10px] font-mono ojt-tabular pointer-events-none"
-                  style={{ color: 'var(--ink-secondary)' }}
-                >
-                  <span>
-                    ROI {levelingField.patchSizeMm.toFixed(2)}×{levelingField.patchSizeMm.toFixed(2)} mm · θ_c={substrate.contactAngleDeg.toFixed(1)}°
-                  </span>
-                  <span>
-                    t={timeDisplay} · Ra={frame.roughnessRaNm.toFixed(1)}nm · Plan={frame.planarizationRatioPct.toFixed(1)}%
-                  </span>
-                </div>
-              </section>
-            ) : (
+            <div className="flex-1 min-h-0 flex flex-col">
               <Viewport2Web3D
                 snapshot={snapshot}
                 lang={lang}
                 resolvedTheme={resolvedTheme}
               />
-            )}
+            </div>
           </div>
         )}
       </div>

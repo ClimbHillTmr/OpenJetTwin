@@ -24,6 +24,8 @@ import {
 } from '../src/components/viewports/web3dStageHelpers.ts';
 import { resolveEncoderXdpiOptions } from '../src/components/drawer/drawerHelpers.ts';
 import {
+  computeAnisotropicCoalescenceDiagnostic,
+  computeInitialDisplayTimeMs,
   computeWetVsPitchSummary,
   formatLevelingTimeLabel,
   LEVELING_LOG_SLIDER_MAX,
@@ -32,6 +34,7 @@ import {
   logSliderPosToTMs,
   tMsToLogSliderPos,
 } from '../src/components/stages/stage3TimelineHelpers.ts';
+import { parseStageFromHash } from '../src/utils/stageRouting.ts';
 
 const preset400 = JSON.parse(
   fs.readFileSync(
@@ -257,4 +260,65 @@ test('Phase 3C: Stage 3 log-time scrubber (0..600,000 ms) round-trips milestones
   const over = computeWetVsPitchSummary(110, 85);
   assert.equal(over.isUnderCoalesced, false);
   assert.ok(over.ratio > 1);
+});
+
+test('2.5D Story default landing entry routing & deep-link compatibility', () => {
+  assert.equal(parseStageFromHash(''), 'story');
+  assert.equal(parseStageFromHash('#'), 'story');
+  assert.equal(parseStageFromHash('#stage=story'), 'story');
+  assert.equal(parseStageFromHash('#pillar=0'), 'story');
+  assert.equal(parseStageFromHash('#stage=jetting'), 'jetting');
+  assert.equal(parseStageFromHash('#stage=plan'), 'plan');
+  assert.equal(parseStageFromHash('#stage=leveling'), 'leveling');
+  assert.equal(parseStageFromHash('#stage=overview'), 'overview');
+  assert.equal(parseStageFromHash('#pillar=3'), 'leveling');
+  assert.equal(parseStageFromHash('#r=%7B%22v%22%3A21%7D'), 'jetting');
+});
+
+test('Stage 3 sub-millisecond tau scrubbing & anisotropic 1D-stripe vs 2D-film coalescence diagnostics', () => {
+  assert.equal(formatLevelingTimeLabel(0.016, false, true), '16.0 µs');
+  assert.equal(formatLevelingTimeLabel(0.25, false, false), '250 µs');
+  assert.equal(formatLevelingTimeLabel(3.4, false, false), '3.4 ms');
+  const pos16us = tMsToLogSliderPos(0.016);
+  assert.ok(pos16us > 40 && pos16us < 350, `Expected usable slider travel at 16 µs, got ${pos16us}`);
+  assert.ok(Math.abs(logSliderPosToTMs(pos16us) - 0.016) < 1e-5);
+
+  assert.equal(computeInitialDisplayTimeMs(0.02, 'isolated_pinned_caps'), 0);
+  const initFast = computeInitialDisplayTimeMs(0.02, 'partial_coalescence');
+  assert.ok(initFast > 0.008 && initFast < 0.025);
+
+  const iso = computeAnisotropicCoalescenceDiagnostic({
+    meanWetDiameterUm: 24,
+    meanPitchUm: 32,
+    colSpacingUm: 63.5,
+    latticeMode: 'rect',
+    wettedCoveragePct: 35,
+    coalescenceConnectivityPct: 0,
+    filmRegime: 'isolated_pinned_caps',
+  });
+  assert.equal(iso.kind, 'isolated_caps');
+
+  const stripe = computeAnisotropicCoalescenceDiagnostic({
+    meanWetDiameterUm: 56,
+    meanPitchUm: 30,
+    colSpacingUm: 63.5,
+    latticeMode: 'rect',
+    wettedCoveragePct: 73,
+    coalescenceConnectivityPct: 100,
+    filmRegime: 'partial_coalescence',
+  });
+  assert.equal(stripe.kind, 'anisotropic_stripes');
+  assert.ok(Math.abs(stripe.closure2dDiameterUm - Math.hypot(63.5, 30)) < 0.1);
+
+  const hex2d = computeAnisotropicCoalescenceDiagnostic({
+    meanWetDiameterUm: 68,
+    meanPitchUm: 36,
+    colSpacingUm: 36,
+    latticeMode: 'hex',
+    wettedCoveragePct: 99.2,
+    coalescenceConnectivityPct: 100,
+    filmRegime: 'continuous_film',
+  });
+  assert.equal(hex2d.kind, 'full_2d_film');
+  assert.ok(hex2d.closure2dRatio > 1.0);
 });

@@ -8,6 +8,7 @@ import {
   HeaderBar,
   type ActiveStage,
 } from './components/HeaderBar';
+import { ParallaxStoryView } from './components/showcase/ParallaxStoryView';
 import { PipelineOverview } from './components/stages/PipelineOverview';
 import {
   Stage1Jetting,
@@ -36,25 +37,8 @@ import {
   type ThemeMode,
 } from './utils/themeAndI18n';
 
-function parseStageFromHash(hash: string): ActiveStage {
-  const clean = hash.replace(/^#/, '');
-  const params = new URLSearchParams(clean);
-  const stage = params.get('stage');
-  if (
-    stage === 'jetting' ||
-    stage === 'plan' ||
-    stage === 'leveling' ||
-    stage === 'overview'
-  ) {
-    return stage;
-  }
-  const pillar = params.get('pillar');
-  if (pillar === '1') return 'jetting';
-  if (pillar === '2') return 'plan';
-  if (pillar === '3') return 'leveling';
-  if (pillar === 'overview') return 'overview';
-  return 'jetting';
-}
+import { parseStageFromHash } from './utils/stageRouting';
+export { parseStageFromHash };
 
 export default function App(): React.ReactElement {
   const [presets, setPresets] = useState<PrintheadPreset[]>(BUILTIN_PRESETS);
@@ -75,7 +59,7 @@ export default function App(): React.ReactElement {
   });
 
   const [activeStage, setActiveStage] = useState<ActiveStage>(() =>
-    typeof window !== 'undefined' ? parseStageFromHash(window.location.hash) : 'jetting'
+    typeof window !== 'undefined' ? parseStageFromHash(window.location.hash) : 'story'
   );
 
   const [lang, setLang] = useState<Language>('zh');
@@ -102,12 +86,16 @@ export default function App(): React.ReactElement {
   const [confocalModalOpen, setConfocalModalOpen] = useState(false);
   const [recipeCopied, setRecipeCopied] = useState(false);
 
-  // Sync URL hash routing (#stage=jetting|plan|leveling|overview) while preserving &r= recipe links
+  // Sync URL hash routing (#stage=story|jetting|plan|leveling|overview) while preserving &r= recipe links
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const currentHash = window.location.hash;
-    if (!currentHash || parseStageFromHash(currentHash) !== activeStage) {
-      window.history.replaceState(null, '', `#stage=${activeStage}`);
+    if (parseStageFromHash(currentHash) !== activeStage) {
+      window.history.replaceState(
+        null,
+        '',
+        activeStage === 'story' ? '#stage=story' : `#stage=${activeStage}`
+      );
     }
     const onHashChange = () => {
       const nextStage = parseStageFromHash(window.location.hash);
@@ -138,12 +126,17 @@ export default function App(): React.ReactElement {
     document.documentElement.dataset.themeMode = themeMode;
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     const tc = document.getElementById('meta-theme-color');
-    if (tc) tc.setAttribute('content', res === 'dark' ? '#0b0d11' : '#ffffff');
+    if (tc) {
+      tc.setAttribute(
+        'content',
+        activeStage === 'story' || res === 'dark' ? '#0b0d11' : '#ffffff'
+      );
+    }
     try {
       if (themeMode === 'auto') localStorage.removeItem('openjettwin-theme-mode');
       else localStorage.setItem('openjettwin-theme-mode', themeMode);
     } catch {}
-  }, [lang, themeMode]);
+  }, [activeStage, lang, themeMode]);
 
   const solarInfo = useMemo(() => computeSolarState(), [themeMode]);
   const solarSummary =
@@ -258,7 +251,6 @@ export default function App(): React.ReactElement {
     setDrawerOpen(true);
   };
 
-  // Subtle amber warning dot in HeaderBar ONLY when an auxiliary constraint triggers
   const rampWarn = !snapshot.stageWindow.isConstantVelocityCleared;
   const speedWarn = snapshot.envelope.is_speed_over_limit;
   const meniscusWarn = !snapshot.scale2.isMeniscusStable;
@@ -274,7 +266,8 @@ export default function App(): React.ReactElement {
 
   const handleCopyRecipeLink = () => {
     if (typeof window === 'undefined') return;
-    const hash = encodeRecipeToHash(activeStage, controls);
+    const targetStage = activeStage === 'story' ? 'jetting' : activeStage;
+    const hash = encodeRecipeToHash(targetStage, controls);
     window.history.replaceState(null, '', hash);
     const fullUrl = window.location.href;
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -283,6 +276,16 @@ export default function App(): React.ReactElement {
     setRecipeCopied(true);
     window.setTimeout(() => setRecipeCopied(false), 2000);
   };
+
+  if (activeStage === 'story') {
+    return (
+      <ParallaxStoryView
+        lang={lang}
+        onToggleLanguage={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))}
+        onEnterStage={navigateStage}
+      />
+    );
+  }
 
   const warningList: string[] = [];
   if (rampWarn) warningList.push(zh ? '助跑侵入打印区' : 'Ramp intrusion');

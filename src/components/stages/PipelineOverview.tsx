@@ -8,7 +8,7 @@ export interface PipelineOverviewProps {
   snapshot: CoupledTwinSnapshot;
   lang: Language;
   isNight: boolean;
-  onSelectStage: (stage: Exclude<ActiveStage, 'overview'>) => void;
+  onSelectStage: (stage: ActiveStage) => void;
 }
 
 export const PipelineOverview: React.FC<PipelineOverviewProps> = ({

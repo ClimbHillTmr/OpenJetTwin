@@ -18,10 +18,23 @@ export interface FilmMapPlotRect {
   colorbarW: number;
 }
 
+export interface RoiDropletOverlayItem {
+  xUm: number;
+  yUm: number;
+  rWetUm: number;
+  passIndex: number;
+  isSatellite: boolean;
+}
+
 export interface FilmRenderOptions {
   zh?: boolean;
   baselineProfileNm?: Float32Array;
+  showDropletOverlay?: boolean;
+  roiDroplets?: readonly RoiDropletOverlayItem[];
 }
+
+const FONT_UI =
+  'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
 
 // Perceptually uniform, colorblind-safe Teal -> Seafoam -> Amber -> Ivory LUT
 const FILM_LUT_STOPS: readonly { t: number; rgb: readonly [number, number, number] }[] = [
@@ -75,7 +88,7 @@ export function heightToFilmRgb(
   isNight: boolean
 ): [number, number, number] {
   if (!Number.isFinite(heightNm) || heightNm <= 1e-3) {
-    return isNight ? [14, 32, 40] : [233, 241, 243];
+    return isNight ? [15, 20, 28] : [243, 246, 249];
   }
   const safeMax = Number.isFinite(maxScaleNm) && maxScaleNm > 1e-3 ? maxScaleNm : 100;
   return sampleFilmLutRgb(heightNm / safeMax);
@@ -109,16 +122,16 @@ export function computeFilmColorScaleMaxNm(
 export function computeFilmMapPlotRect(width: number, height: number): FilmMapPlotRect {
   const w = Math.max(240, width);
   const h = Math.max(200, height);
-  const padL = 48;
-  const padR = 80;
-  const padT = 26;
-  const padB = 30;
+  const padL = 44;
+  const padR = 76;
+  const padT = 24;
+  const padB = 28;
   const availW = Math.max(80, w - padL - padR);
   const availH = Math.max(80, h - padT - padB);
   const plotSize = Math.min(availW, availH);
   const plotX = padL + Math.round((availW - plotSize) * 0.5);
   const plotY = padT + Math.round((availH - plotSize) * 0.5);
-  const colorbarW = 14;
+  const colorbarW = 12;
   const colorbarX = plotX + plotSize + 10;
   return { plotX, plotY, plotSize, colorbarX, colorbarW };
 }
@@ -166,32 +179,244 @@ function formatNmCompact(valNm: number): string {
   return `${valNm.toFixed(1)} nm`;
 }
 
+const SUPERSAMPLE_RES = 384;
 let cachedOffscreenCanvas: HTMLCanvasElement | null = null;
-let cachedOffscreenN = 0;
+let cachedOffscreenRes = 0;
 let cachedImageData: ImageData | null = null;
 
 function getOffscreenTarget(
-  gridN: number
+  res: number
 ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; img: ImageData } | null {
   if (typeof document === 'undefined') return null;
-  if (!cachedOffscreenCanvas || cachedOffscreenN !== gridN) {
+  if (!cachedOffscreenCanvas || cachedOffscreenRes !== res) {
     cachedOffscreenCanvas = document.createElement('canvas');
-    cachedOffscreenCanvas.width = gridN;
-    cachedOffscreenCanvas.height = gridN;
-    cachedOffscreenN = gridN;
+    cachedOffscreenCanvas.width = res;
+    cachedOffscreenCanvas.height = res;
+    cachedOffscreenRes = res;
     cachedImageData = null;
   }
   const ctx = cachedOffscreenCanvas.getContext('2d');
   if (!ctx) return null;
-  if (!cachedImageData || cachedImageData.width !== gridN || cachedImageData.height !== gridN) {
-    cachedImageData = ctx.createImageData(gridN, gridN);
+  if (!cachedImageData || cachedImageData.width !== res || cachedImageData.height !== res) {
+    cachedImageData = ctx.createImageData(res, res);
   }
   return { canvas: cachedOffscreenCanvas, ctx, img: cachedImageData };
 }
 
+function sampleBilinearHeight(
+  arr: Float32Array,
+  gridN: number,
+  fx: number,
+  fy: number
+): number {
+  const cx = Math.max(0, Math.min(gridN - 1, fx));
+  const cy = Math.max(0, Math.min(gridN - 1, fy));
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(gridN - 1, x0 + 1);
+  const y1 = Math.min(gridN - 1, y0 + 1);
+  const tx = cx - x0;
+  const ty = cy - y0;
+
+  const r0 = y0 * gridN;
+  const r1 = y1 * gridN;
+  const h00 = arr[r0 + x0];
+  const h10 = arr[r0 + x1];
+  const h01 = arr[r1 + x0];
+  const h11 = arr[r1 + x1];
+
+  const hx0 = h00 + (h10 - h00) * tx;
+  const hx1 = h01 + (h11 - h01) * tx;
+  return hx0 + (hx1 - hx0) * ty;
+}
+
 /**
- * Renders the 2D 128x128 thin-film height field with a perceptually uniform Teal-Amber-Ivory LUT,
- * draggable horizontal/vertical slice crosshair, hover readout pill, and calibrated colorbar.
+ * Marching-Squares smooth iso-contour stroke along the wetting contact line (h = threshold),
+ * eliminating 128x128 pixel stair-stepping at droplet and stripe meniscus boundaries.
+ */
+function strokeSmoothWettingContour(
+  ctx: CanvasRenderingContext2D,
+  heightArr: Float32Array,
+  gridN: number,
+  thresholdNm: number,
+  plotX: number,
+  plotY: number,
+  plotSize: number,
+  strokeStyle: string
+): void {
+  if (heightArr.length !== gridN * gridN || gridN < 2) return;
+  const cellToCanvasX = (gx: number) => plotX + ((gx + 0.5) / gridN) * plotSize;
+  const cellToCanvasY = (gy: number) => plotY + ((gridN - 0.5 - gy) / gridN) * plotSize;
+  const interp = (vA: number, vB: number) => {
+    const denom = vB - vA;
+    if (Math.abs(denom) < 1e-6) return 0.5;
+    return Math.max(0, Math.min(1, (thresholdNm - vA) / denom));
+  };
+
+  ctx.save();
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+
+  for (let ry = 0; ry < gridN - 1; ry += 1) {
+    const row0 = ry * gridN;
+    const row1 = (ry + 1) * gridN;
+    for (let cx = 0; cx < gridN - 1; cx += 1) {
+      const v0 = heightArr[row0 + cx];       // bottom-left (cx, ry)
+      const v1 = heightArr[row0 + cx + 1];   // bottom-right (cx+1, ry)
+      const v2 = heightArr[row1 + cx + 1];   // top-right (cx+1, ry+1)
+      const v3 = heightArr[row1 + cx];       // top-left (cx, ry+1)
+
+      const m =
+        (v0 >= thresholdNm ? 1 : 0) |
+        (v1 >= thresholdNm ? 2 : 0) |
+        (v2 >= thresholdNm ? 4 : 0) |
+        (v3 >= thresholdNm ? 8 : 0);
+      if (m === 0 || m === 15) continue;
+
+      // Edge crossing coordinates in grid index space:
+      // e0: bottom (v0..v1), e1: right (v1..v2), e2: top (v3..v2), e3: left (v0..v3)
+      const ex0 = cx + interp(v0, v1);
+      const ey0 = ry;
+      const ex1 = cx + 1;
+      const ey1 = ry + interp(v1, v2);
+      const ex2 = cx + interp(v3, v2);
+      const ey2 = ry + 1;
+      const ex3 = cx;
+      const ey3 = ry + interp(v0, v3);
+
+      const seg = (ax: number, ay: number, bx: number, by: number) => {
+        ctx.moveTo(cellToCanvasX(ax), cellToCanvasY(ay));
+        ctx.lineTo(cellToCanvasX(bx), cellToCanvasY(by));
+      };
+
+      switch (m) {
+        case 1:
+        case 14:
+          seg(ex3, ey3, ex0, ey0);
+          break;
+        case 2:
+        case 13:
+          seg(ex0, ey0, ex1, ey1);
+          break;
+        case 3:
+        case 12:
+          seg(ex3, ey3, ex1, ey1);
+          break;
+        case 4:
+        case 11:
+          seg(ex1, ey1, ex2, ey2);
+          break;
+        case 5:
+          seg(ex3, ey3, ex2, ey2);
+          seg(ex0, ey0, ex1, ey1);
+          break;
+        case 6:
+        case 9:
+          seg(ex0, ey0, ex2, ey2);
+          break;
+        case 7:
+        case 8:
+          seg(ex3, ey3, ex2, ey2);
+          break;
+        case 10:
+          seg(ex3, ey3, ex0, ey0);
+          seg(ex1, ey1, ex2, ey2);
+          break;
+      }
+    }
+  }
+
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Draws landed droplet equilibrium 2R wetting circles and coalescence liquid-bridge axes
+ * so the user directly sees how droplets spread, overlap along Y/X, or leave dry trenches.
+ */
+function drawDropletFootprintAndBridgeOverlay(
+  ctx: CanvasRenderingContext2D,
+  dots: readonly RoiDropletOverlayItem[],
+  halfPatchUm: number,
+  plotX: number,
+  plotY: number,
+  plotSize: number,
+  isNight: boolean
+): void {
+  if (dots.length === 0) return;
+  const spanUm = Math.max(1e-3, 2 * halfPatchUm);
+  const toPxX = (xUm: number) => plotX + ((xUm + halfPatchUm) / spanUm) * plotSize;
+  const toPxY = (yUm: number) => plotY + ((halfPatchUm - yUm) / spanUm) * plotSize;
+  const scalePxPerUm = plotSize / spanUm;
+
+  // Filter main droplets inside expanded view for clean geometric clarity
+  const mainDots: RoiDropletOverlayItem[] = [];
+  for (let i = 0; i < dots.length; i += 1) {
+    const d = dots[i];
+    if (!d.isSatellite) mainDots.push(d);
+    if (mainDots.length >= 260) break;
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotX, plotY, plotSize, plotSize);
+  ctx.clip();
+
+  // 1. Coalescence liquid-bridge connectors between overlapping neighboring droplets (2 um < d <= r_i + r_j)
+  ctx.strokeStyle = isNight ? 'rgba(110, 231, 183, 0.42)' : 'rgba(20, 118, 84, 0.36)';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  const limit = Math.min(mainDots.length, 220);
+  for (let i = 0; i < limit; i += 1) {
+    const a = mainDots[i];
+    for (let j = i + 1; j < limit; j += 1) {
+      const b = mainDots[j];
+      const dx = b.xUm - a.xUm;
+      if (Math.abs(dx) > a.rWetUm + b.rWetUm) continue;
+      const dy = b.yUm - a.yUm;
+      if (Math.abs(dy) > a.rWetUm + b.rWetUm) continue;
+      const d2 = dx * dx + dy * dy;
+      const sumR = a.rWetUm + b.rWetUm;
+      // Draw immediate neighbor bridges (exclude multi-hop > 1.35 * r_max*2 and coincident stack repeats < 3 um)
+      if (d2 > 9 && d2 <= sumR * sumR * 1.01) {
+        ctx.moveTo(toPxX(a.xUm), toPxY(a.yUm));
+        ctx.lineTo(toPxX(b.xUm), toPxY(b.yUm));
+      }
+    }
+  }
+  ctx.stroke();
+
+  // 2. Dashed equilibrium 2R wetting footprint rings
+  ctx.strokeStyle = isNight ? 'rgba(242, 244, 247, 0.30)' : 'rgba(15, 42, 56, 0.26)';
+  ctx.lineWidth = 0.85;
+  ctx.setLineDash([2.5, 2.5]);
+  for (let i = 0; i < limit; i += 1) {
+    const d = mainDots[i];
+    const rPx = d.rWetUm * scalePxPerUm;
+    if (rPx < 2.2) continue;
+    ctx.beginPath();
+    ctx.arc(toPxX(d.xUm), toPxY(d.yUm), rPx, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // 3. Crisp droplet landing centers
+  ctx.fillStyle = isNight ? 'rgba(255, 255, 255, 0.65)' : 'rgba(15, 58, 76, 0.58)';
+  for (let i = 0; i < limit; i += 1) {
+    const d = mainDots[i];
+    ctx.beginPath();
+    ctx.arc(toPxX(d.xUm), toPxY(d.yUm), 1.45, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Renders the 2D thin-film height field with 384x384 sub-pixel bilinear interpolation,
+ * optical normal hillshading (∂h/∂x, ∂h/∂y relief), Marching-Squares wetting contact contour,
+ * optional 2R droplet footprint & coalescence bridge overlay, and draggable slice crosshair.
  */
 export function renderFilmHeightMapCanvas(
   ctx: CanvasRenderingContext2D,
@@ -210,10 +435,8 @@ export function renderFilmHeightMapCanvas(
   const isNight = isDarkCanvasPalette(palette);
   const zh = options?.zh ?? false;
 
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-  bgGrad.addColorStop(0, palette.bg);
-  bgGrad.addColorStop(1, palette.bgBottom);
-  ctx.fillStyle = bgGrad;
+  // Uniform flat ground (DemoLab rule: zero gradient wash backgrounds)
+  ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, w, h);
 
   const rect = computeFilmMapPlotRect(w, h);
@@ -224,19 +447,79 @@ export function renderFilmHeightMapCanvas(
   const maxScaleNm = computeFilmColorScaleMaxNm(field, frame);
   const showDryPrimary = frame.isDryCured || frame.coffeeRingEnabled;
   const heightArr = showDryPrimary ? frame.dryHeightNm : frame.wetHeightNm;
+  const contactThresholdNm = Math.max(1.5, maxScaleNm * 0.012);
 
-  // 1. Render 128x128 raster field inside plot square
-  const off = getOffscreenTarget(gridN);
-  if (off && heightArr.length === gridN * gridN) {
+  const dryRgb = heightToFilmRgb(0, maxScaleNm, isNight);
+
+  // 1. Render 384x384 supersampled bilinear + optical normal-relief field
+  const off = getOffscreenTarget(SUPERSAMPLE_RES);
+  if (off && heightArr.length === gridN * gridN && field.filmRegime !== 'empty') {
     const data = off.img.data;
-    for (let py = 0; py < gridN; py += 1) {
-      const ry = gridN - 1 - py;
-      const srcRowOff = ry * gridN;
-      const dstRowOff = py * gridN;
-      for (let cx = 0; cx < gridN; cx += 1) {
-        const valNm = field.filmRegime === 'empty' ? 0 : heightArr[srcRowOff + cx];
-        const [r, g, b] = heightToFilmRgb(valNm, maxScaleNm, isNight);
-        const p = (dstRowOff + cx) * 4;
+    const res = SUPERSAMPLE_RES;
+    const refSlopeNm = Math.max(24, maxScaleNm * 0.24);
+    // Directional key light from top-left (+Y is up in field coordinates)
+    const lx = -0.56;
+    const ly = 0.56;
+    const lz = 0.61;
+    // Halfway vector between L and V=(0,0,1)
+    const hx = -0.31;
+    const hy = 0.31;
+    const hz = 0.90;
+
+    for (let py = 0; py < res; py += 1) {
+      const fy = (1 - (py + 0.5) / res) * gridN - 0.5;
+      const dstRowOff = py * res;
+      for (let px = 0; px < res; px += 1) {
+        const fx = ((px + 0.5) / res) * gridN - 0.5;
+        const valNm = sampleBilinearHeight(heightArr, gridN, fx, fy);
+        const p = (dstRowOff + px) * 4;
+
+        if (valNm <= contactThresholdNm * 0.65) {
+          data[p] = dryRgb[0];
+          data[p + 1] = dryRgb[1];
+          data[p + 2] = dryRgb[2];
+          data[p + 3] = 255;
+          continue;
+        }
+
+        const [baseR, baseG, baseB] = sampleFilmLutRgb(valNm / maxScaleNm);
+
+        // Compute sub-pixel optical surface normal from central height difference
+        const hR = sampleBilinearHeight(heightArr, gridN, fx + 0.65, fy);
+        const hL = sampleBilinearHeight(heightArr, gridN, fx - 0.65, fy);
+        const hU = sampleBilinearHeight(heightArr, gridN, fx, fy + 0.65);
+        const hD = sampleBilinearHeight(heightArr, gridN, fx, fy - 0.65);
+        const gx = (hR - hL) / refSlopeNm;
+        const gy = (hU - hD) / refSlopeNm;
+        const invLen = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+        const nx = -gx * invLen;
+        const ny = -gy * invLen;
+        const nz = invLen;
+
+        const ndotl = nx * lx + ny * ly + nz * lz;
+        const diffuseDelta = (ndotl - lz) * 0.44;
+        const ndoth = Math.max(0, nx * hx + ny * hy + nz * hz);
+        const spec = Math.pow(ndoth, 20) * 30;
+
+        const gain = 1 + diffuseDelta;
+        let r = Math.min(255, Math.max(0, Math.round(baseR * gain + spec)));
+        let g = Math.min(255, Math.max(0, Math.round(baseG * gain + spec)));
+        let b = Math.min(255, Math.max(0, Math.round(baseB * gain + spec)));
+
+        // Smooth sub-pixel anti-aliased blend across wetting contact rim
+        if (valNm < contactThresholdNm * 1.35) {
+          const alpha = Math.max(
+            0,
+            Math.min(
+              1,
+              (valNm - contactThresholdNm * 0.65) / Math.max(1e-4, contactThresholdNm * 0.7)
+            )
+          );
+          r = Math.round(dryRgb[0] + (r - dryRgb[0]) * alpha);
+          g = Math.round(dryRgb[1] + (g - dryRgb[1]) * alpha);
+          b = Math.round(dryRgb[2] + (b - dryRgb[2]) * alpha);
+        }
+
         data[p] = r;
         data[p + 1] = g;
         data[p + 2] = b;
@@ -246,17 +529,47 @@ export function renderFilmHeightMapCanvas(
     off.ctx.putImageData(off.img, 0, 0);
     ctx.save();
     ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(off.canvas, plotX, plotY, plotSize, plotSize);
     ctx.restore();
+
+    // Smooth Marching-Squares vector wetting meniscus contour
+    strokeSmoothWettingContour(
+      ctx,
+      heightArr,
+      gridN,
+      contactThresholdNm,
+      plotX,
+      plotY,
+      plotSize,
+      isNight ? 'rgba(112, 214, 235, 0.52)' : 'rgba(15, 94, 122, 0.50)'
+    );
   } else {
-    const [r, g, b] = heightToFilmRgb(0, maxScaleNm, isNight);
-    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillStyle = `rgb(${dryRgb[0]},${dryRgb[1]},${dryRgb[2]})`;
     ctx.fillRect(plotX, plotY, plotSize, plotSize);
   }
 
-  // Subtle spatial grid lines over plot
+  // Optional Droplet 2R Wetting Footprint & Coalescence Neck Overlay
+  if (
+    options?.showDropletOverlay &&
+    options.roiDroplets &&
+    options.roiDroplets.length > 0 &&
+    field.filmRegime !== 'empty'
+  ) {
+    drawDropletFootprintAndBridgeOverlay(
+      ctx,
+      options.roiDroplets,
+      halfPatchUm,
+      plotX,
+      plotY,
+      plotSize,
+      isNight
+    );
+  }
+
+  // Subtle spatial quarter-grid hairlines
   ctx.save();
-  ctx.strokeStyle = isNight ? 'rgba(255,255,255,0.07)' : 'rgba(23,50,60,0.08)';
+  ctx.strokeStyle = isNight ? 'rgba(255,255,255,0.06)' : 'rgba(17,24,39,0.07)';
   ctx.lineWidth = 1;
   for (let i = 1; i <= 3; i += 1) {
     const f = i / 4;
@@ -273,20 +586,20 @@ export function renderFilmHeightMapCanvas(
 
   // Plot frame border
   ctx.strokeStyle = palette.axis;
-  ctx.lineWidth = 1.2;
+  ctx.lineWidth = 1;
   ctx.strokeRect(plotX, plotY, plotSize, plotSize);
 
   // Header caption above plot
   ctx.save();
-  ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = `600 11px ${FONT_UI}`;
   ctx.fillStyle = palette.ink;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   const fieldLabel = showDryPrimary
-    ? zh ? 'h_dry(x,y,t) 干膜' : 'h_dry(x,y,t) Dry'
-    : zh ? 'h_wet(x,y,t) 湿膜' : 'h_wet(x,y,t) Wet';
+    ? zh ? '干膜形貌 h_dry(x,y)' : 'Dry film h_dry(x,y)'
+    : zh ? '湿膜形貌与并合液桥 h(x,y,t)' : 'Wet film & bridges h(x,y,t)';
   ctx.fillText(
-    `${fieldLabel} · ${(field.patchSizeMm * 1000).toFixed(0)}×${(field.patchSizeMm * 1000).toFixed(0)} µm (${field.dxUm.toFixed(1)} µm/px)`,
+    `${fieldLabel} · ${(field.patchSizeMm * 1000).toFixed(0)}×${(field.patchSizeMm * 1000).toFixed(0)} µm`,
     plotX,
     plotY - 12
   );
@@ -294,7 +607,7 @@ export function renderFilmHeightMapCanvas(
 
   // Axes ticks (-halfPatchUm .. +halfPatchUm)
   ctx.save();
-  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = `500 10px ${FONT_UI}`;
   ctx.fillStyle = palette.muted;
   const tickFracs = [0, 0.25, 0.5, 0.75, 1.0];
   for (const frac of tickFracs) {
@@ -312,25 +625,24 @@ export function renderFilmHeightMapCanvas(
   }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.fillText('X [µm]', plotX + plotSize * 0.5, plotY + plotSize + 17);
+  ctx.fillText('X [µm]', plotX + plotSize * 0.5, plotY + plotSize + 16);
   ctx.restore();
 
-  // Empty state message
   if (field.filmRegime === 'empty' || field.depositedVolumeUm3 <= 1e-6) {
     ctx.save();
-    ctx.fillStyle = isNight ? 'rgba(13, 30, 37, 0.78)' : 'rgba(244, 249, 249, 0.85)';
+    ctx.fillStyle = isNight ? 'rgba(15, 22, 32, 0.88)' : 'rgba(255, 255, 255, 0.92)';
     const boxW = Math.min(plotSize - 24, 280);
     const boxH = 48;
     const bx = plotX + (plotSize - boxW) * 0.5;
     const by = plotY + (plotSize - boxH) * 0.5;
     ctx.beginPath();
-    ctx.roundRect(bx, by, boxW, boxH, 8);
+    ctx.roundRect(bx, by, boxW, boxH, 7);
     ctx.fill();
     ctx.strokeStyle = palette.axis;
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    ctx.font = '600 11px sans-serif';
+    ctx.font = `600 11.5px ${FONT_UI}`;
     ctx.fillStyle = palette.ink;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -339,7 +651,7 @@ export function renderFilmHeightMapCanvas(
       plotX + plotSize * 0.5,
       by + 18
     );
-    ctx.font = '10px sans-serif';
+    ctx.font = `500 10.5px ${FONT_UI}`;
     ctx.fillStyle = palette.muted;
     ctx.fillText(
       zh ? '请检查出墨状态或调大视野 (0.8 / 1.6 mm)' : 'Check jetting state or widen patch FOV',
@@ -348,13 +660,13 @@ export function renderFilmHeightMapCanvas(
     );
     ctx.restore();
   } else {
-    // 2. Draggable Cross-Section Crosshair Line
+    // Draggable Cross-Section Crosshair Line
     const sliceCoordUm = -halfPatchUm + (safeSlice + 0.5) * field.dxUm;
     const lineColor = isNight ? '#fbbf24' : '#b45309';
 
     ctx.save();
     ctx.strokeStyle = lineColor;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 4]);
 
     if (sliceAxis === 'x') {
@@ -367,15 +679,15 @@ export function renderFilmHeightMapCanvas(
       ctx.setLineDash([]);
       ctx.fillStyle = lineColor;
       ctx.beginPath();
-      ctx.arc(plotX + 4, py, 4, 0, Math.PI * 2);
-      ctx.arc(plotX + plotSize - 4, py, 4, 0, Math.PI * 2);
+      ctx.arc(plotX + 4, py, 3.6, 0, Math.PI * 2);
+      ctx.arc(plotX + plotSize - 4, py, 3.6, 0, Math.PI * 2);
       ctx.fill();
 
-      const tag = `Y=${sliceCoordUm.toFixed(0)}µm`;
-      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tag = `Y = ${sliceCoordUm.toFixed(0)} µm`;
+      ctx.font = `600 10px ${FONT_UI}`;
       const tw = ctx.measureText(tag).width + 10;
       const tagY = Math.max(plotY + 4, Math.min(plotY + plotSize - 20, py - 19));
-      ctx.fillStyle = isNight ? 'rgba(15,35,43,0.88)' : 'rgba(251,253,251,0.92)';
+      ctx.fillStyle = isNight ? 'rgba(13, 18, 25, 0.90)' : 'rgba(255, 255, 255, 0.94)';
       ctx.beginPath();
       ctx.roundRect(plotX + plotSize - tw - 6, tagY, tw, 16, 4);
       ctx.fill();
@@ -396,15 +708,15 @@ export function renderFilmHeightMapCanvas(
       ctx.setLineDash([]);
       ctx.fillStyle = lineColor;
       ctx.beginPath();
-      ctx.arc(px, plotY + 4, 4, 0, Math.PI * 2);
-      ctx.arc(px, plotY + plotSize - 4, 4, 0, Math.PI * 2);
+      ctx.arc(px, plotY + 4, 3.6, 0, Math.PI * 2);
+      ctx.arc(px, plotY + plotSize - 4, 3.6, 0, Math.PI * 2);
       ctx.fill();
 
-      const tag = `X=${sliceCoordUm.toFixed(0)}µm`;
-      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tag = `X = ${sliceCoordUm.toFixed(0)} µm`;
+      ctx.font = `600 10px ${FONT_UI}`;
       const tw = ctx.measureText(tag).width + 10;
       const tagX = Math.max(plotX + 6, Math.min(plotX + plotSize - tw - 6, px + 6));
-      ctx.fillStyle = isNight ? 'rgba(15,35,43,0.88)' : 'rgba(251,253,251,0.92)';
+      ctx.fillStyle = isNight ? 'rgba(13, 18, 25, 0.90)' : 'rgba(255, 255, 255, 0.94)';
       ctx.beginPath();
       ctx.roundRect(tagX, plotY + 6, tw, 16, 4);
       ctx.fill();
@@ -418,7 +730,7 @@ export function renderFilmHeightMapCanvas(
     }
     ctx.restore();
 
-    // 3. Hover cell reticle & readout
+    // Hover cell reticle & readout
     if (hoverCell) {
       const hc = clampSliceIndex(hoverCell.col, gridN);
       const hr = clampSliceIndex(hoverCell.row, gridN);
@@ -432,16 +744,16 @@ export function renderFilmHeightMapCanvas(
       const hDryVal = frame.dryHeightNm[idx] ?? 0;
 
       ctx.save();
-      ctx.strokeStyle = isNight ? '#ffffff' : '#17323c';
+      ctx.strokeStyle = isNight ? '#ffffff' : '#111111';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
       ctx.stroke();
 
-      const readout = `(${xUm.toFixed(0)},${yUm.toFixed(0)})µm · h₀=${formatNmCompact(h0Val)} · h(t)=${formatNmCompact(htVal)} · dry=${formatNmCompact(hDryVal)}`;
-      ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const readout = `(${xUm.toFixed(0)}, ${yUm.toFixed(0)}) µm · h₀=${formatNmCompact(h0Val)} · h(t)=${formatNmCompact(htVal)} · dry=${formatNmCompact(hDryVal)}`;
+      ctx.font = `500 10px ${FONT_UI}`;
       const rw = Math.min(plotSize - 12, ctx.measureText(readout).width + 12);
-      ctx.fillStyle = isNight ? 'rgba(12, 27, 34, 0.90)' : 'rgba(251, 253, 251, 0.92)';
+      ctx.fillStyle = isNight ? 'rgba(13, 18, 25, 0.92)' : 'rgba(255, 255, 255, 0.95)';
       ctx.beginPath();
       ctx.roundRect(plotX + 6, plotY + plotSize - 24, rw, 18, 5);
       ctx.fill();
@@ -456,7 +768,7 @@ export function renderFilmHeightMapCanvas(
     }
   }
 
-  // 4. Vertical Colorbar
+  // Vertical Colorbar
   ctx.save();
   for (let py = 0; py < plotSize; py += 1) {
     const tNorm = 1 - py / Math.max(1, plotSize - 1);
@@ -468,7 +780,7 @@ export function renderFilmHeightMapCanvas(
   ctx.lineWidth = 1;
   ctx.strokeRect(colorbarX, plotY, colorbarW, plotSize);
 
-  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = `500 10px ${FONT_UI}`;
   ctx.fillStyle = palette.muted;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
@@ -480,8 +792,9 @@ export function renderFilmHeightMapCanvas(
 }
 
 /**
- * Renders the synchronized 1D cross-sectional profile:
- * dashed h0(x), filled solid h(x,t), optional h_dry(x) shrinkage curve, and mean thickness line.
+ * Renders the synchronized 1D cross-sectional profile on a flat DemoLab ground:
+ * dashed h0(x) sessile caps, filled h(x,t) coalescing necks & leveling wave, optional h_dry(x),
+ * and live crest vs neck-saddle height diagnostics.
  */
 export function renderCrossSectionProfileCanvas(
   ctx: CanvasRenderingContext2D,
@@ -497,15 +810,12 @@ export function renderCrossSectionProfileCanvas(
   const isNight = isDarkCanvasPalette(palette);
   const zh = options?.zh ?? false;
 
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-  bgGrad.addColorStop(0, palette.bg);
-  bgGrad.addColorStop(1, palette.bgBottom);
-  ctx.fillStyle = bgGrad;
+  ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, w, h);
 
   const padL = 52;
   const padR = 16;
-  const padT = 24;
+  const padT = 26;
   const padB = 26;
   const pw = Math.max(60, w - padL - padR);
   const ph = Math.max(40, h - padT - padB);
@@ -532,7 +842,7 @@ export function renderCrossSectionProfileCanvas(
   ctx.save();
   ctx.strokeStyle = palette.grid;
   ctx.lineWidth = 1;
-  ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = `500 10px ${FONT_UI}`;
   ctx.fillStyle = palette.muted;
   for (let i = 0; i <= 4; i += 1) {
     const f = i / 4;
@@ -569,22 +879,36 @@ export function renderCrossSectionProfileCanvas(
   ctx.lineWidth = 1;
   ctx.strokeRect(padL, padT, pw, ph);
 
+  const activeSeries = frame.isDryCured ? profile.hDryNm : profile.hWetNm;
+  let crestMaxNm = 0;
+  let wetSaddleMinNm = Infinity;
+  let drySampleCount = 0;
+  for (let i = 0; i < n; i += 1) {
+    const v = activeSeries[i];
+    if (v > crestMaxNm) crestMaxNm = v;
+    if (v > 2) {
+      if (v < wetSaddleMinNm) wetSaddleMinNm = v;
+    } else {
+      drySampleCount += 1;
+    }
+  }
+
   const sliceAxisLabel =
     profile.axis === 'x'
-      ? zh ? `X 剖面 (Row #${profile.index})` : `X-Slice (Row #${profile.index})`
-      : zh ? `Y 剖面 (Col #${profile.index})` : `Y-Slice (Col #${profile.index})`;
+      ? zh ? `X 截面液桥剖面 (Row #${profile.index})` : `X-slice bridge profile (Row #${profile.index})`
+      : zh ? `Y 截面液桥剖面 (Col #${profile.index})` : `Y-slice bridge profile (Col #${profile.index})`;
 
   ctx.save();
-  ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = `600 11px ${FONT_UI}`;
   ctx.fillStyle = palette.ink;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(sliceAxisLabel, padL, padT - 12);
+  ctx.fillText(sliceAxisLabel, padL, padT - 13);
   ctx.restore();
 
   if (frame.filmRegime === 'empty' || n === 0) {
     ctx.save();
-    ctx.font = '11px sans-serif';
+    ctx.font = `500 11px ${FONT_UI}`;
     ctx.fillStyle = palette.muted;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -601,13 +925,12 @@ export function renderCrossSectionProfileCanvas(
   const toY = (valNm: number) =>
     padT + (1 - Math.min(1, Math.max(0, (Number.isFinite(valNm) ? valNm : 0) / yMaxNm))) * ph;
 
-  const activeSeries = frame.isDryCured ? profile.hDryNm : profile.hWetNm;
   const meanNm = frame.isDryCured ? frame.meanDryThicknessNm : frame.meanWetThicknessNm;
   const showDryOverlay =
     !frame.isDryCured &&
     (frame.meanDryThicknessNm < frame.meanWetThicknessNm * 0.995 || frame.coffeeRingEnabled);
 
-  // 1. Filled solid h(x, t) area
+  // 1. Filled solid h(x, t) meniscus area
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(toX(0), padT + ph);
@@ -616,10 +939,7 @@ export function renderCrossSectionProfileCanvas(
   }
   ctx.lineTo(toX(n - 1), padT + ph);
   ctx.closePath();
-  const fillGrad = ctx.createLinearGradient(0, padT, 0, padT + ph);
-  fillGrad.addColorStop(0, isNight ? 'rgba(139, 202, 200, 0.34)' : 'rgba(32, 91, 109, 0.28)');
-  fillGrad.addColorStop(1, isNight ? 'rgba(139, 202, 200, 0.04)' : 'rgba(32, 91, 109, 0.04)');
-  ctx.fillStyle = fillGrad;
+  ctx.fillStyle = isNight ? 'rgba(76, 195, 217, 0.20)' : 'rgba(15, 94, 122, 0.16)';
   ctx.fill();
   ctx.restore();
 
@@ -629,8 +949,8 @@ export function renderCrossSectionProfileCanvas(
   if (hasMeanRef) {
     ctx.save();
     ctx.strokeStyle = palette.sageStroke;
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1.15;
+    ctx.setLineDash([3.5, 3.5]);
     ctx.beginPath();
     ctx.moveTo(padL, meanY);
     ctx.lineTo(padL + pw, meanY);
@@ -638,11 +958,11 @@ export function renderCrossSectionProfileCanvas(
     ctx.restore();
   }
 
-  // 3. Initial h0(x) dashed curve
+  // 3. Initial h0(x) dashed sessile-cap envelope
   ctx.save();
   ctx.strokeStyle = palette.sandStroke;
-  ctx.lineWidth = 1.5;
-  ctx.setLineDash([5, 4]);
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([4.5, 3.5]);
   ctx.beginPath();
   for (let i = 0; i < n; i += 1) {
     const x = toX(i);
@@ -653,7 +973,7 @@ export function renderCrossSectionProfileCanvas(
   ctx.stroke();
   ctx.restore();
 
-  // 4. Optional dry film overlay h_dry(x) when solvent shrinkage or coffee-ring active
+  // 4. Optional dry film overlay h_dry(x)
   if (showDryOverlay) {
     ctx.save();
     ctx.strokeStyle = palette.sageStroke;
@@ -673,7 +993,7 @@ export function renderCrossSectionProfileCanvas(
   if (hasBaseline && baseline) {
     ctx.save();
     ctx.strokeStyle = isNight ? '#c084fc' : '#7c3aed';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.setLineDash([2.5, 3]);
     ctx.beginPath();
     for (let i = 0; i < n; i += 1) {
@@ -689,7 +1009,7 @@ export function renderCrossSectionProfileCanvas(
   // 5. Primary active curve h(x, t)
   ctx.save();
   ctx.strokeStyle = palette.driveStroke;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.1;
   ctx.beginPath();
   for (let i = 0; i < n; i += 1) {
     const x = toX(i);
@@ -700,22 +1020,51 @@ export function renderCrossSectionProfileCanvas(
   ctx.stroke();
   ctx.restore();
 
-  // 5b. Mean thickness pill aligned cleanly to right side without overlapping left-edge curves
+  // 5b. Crest & saddle-neck diagnostic pill inside top-left of plot
+  if (crestMaxNm > 2) {
+    ctx.save();
+    const neckStr =
+      drySampleCount > n * 0.08
+        ? zh
+          ? `峰 ${formatNmCompact(crestMaxNm)} · 含干沟断口`
+          : `Peak ${formatNmCompact(crestMaxNm)} · dry trench gaps`
+        : Number.isFinite(wetSaddleMinNm)
+          ? zh
+            ? `峰 ${formatNmCompact(crestMaxNm)} · 鞍谷 ${formatNmCompact(wetSaddleMinNm)}`
+            : `Peak ${formatNmCompact(crestMaxNm)} · neck ${formatNmCompact(wetSaddleMinNm)}`
+          : `Peak ${formatNmCompact(crestMaxNm)}`;
+    ctx.font = `500 10px ${FONT_UI}`;
+    const pillW = ctx.measureText(neckStr).width + 12;
+    const pillH = 16;
+    ctx.fillStyle = isNight ? 'rgba(13, 18, 25, 0.86)' : 'rgba(255, 255, 255, 0.90)';
+    ctx.beginPath();
+    ctx.roundRect(padL + 6, padT + 5, pillW, pillH, 4);
+    ctx.fill();
+    ctx.strokeStyle = palette.grid;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = palette.muted;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(neckStr, padL + 12, padT + 13.5);
+    ctx.restore();
+  }
+
+  // 5c. Mean thickness label aligned cleanly on right
   if (hasMeanRef) {
     ctx.save();
-    const meanLabel = `h̄=${formatNmCompact(meanNm)}`;
-    ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const pillPadX = 5;
-    const pillW = ctx.measureText(meanLabel).width + pillPadX * 2;
-    const pillH = 14;
+    const meanLabel = `h̄ = ${formatNmCompact(meanNm)}`;
+    ctx.font = `600 10px ${FONT_UI}`;
+    const pillW = ctx.measureText(meanLabel).width + 10;
+    const pillH = 15;
     const pillX = padL + pw - pillW - 5;
     const preferredY = meanY - pillH - 2 >= padT + 3 ? meanY - pillH - 2 : meanY + 3;
     const pillY = Math.max(padT + 3, Math.min(padT + ph - pillH - 3, preferredY));
-    ctx.fillStyle = isNight ? 'rgba(15, 35, 43, 0.86)' : 'rgba(251, 253, 251, 0.90)';
+    ctx.fillStyle = isNight ? 'rgba(13, 18, 25, 0.88)' : 'rgba(255, 255, 255, 0.92)';
     ctx.beginPath();
     ctx.roundRect(pillX, pillY, pillW, pillH, 4);
     ctx.fill();
-    ctx.strokeStyle = isNight ? 'rgba(168, 207, 193, 0.35)' : 'rgba(62, 105, 101, 0.28)';
+    ctx.strokeStyle = palette.grid;
     ctx.lineWidth = 0.8;
     ctx.stroke();
     ctx.fillStyle = palette.sageStroke;
@@ -725,32 +1074,32 @@ export function renderCrossSectionProfileCanvas(
     ctx.restore();
   }
 
-  // Compact top-right inline legend
+  // Top-right inline legend
   ctx.save();
-  ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = `600 10px ${FONT_UI}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
   let lx = padL + pw;
-  const ly = padT - 12;
+  const ly = padT - 13;
 
   if (hasBaseline) {
     const baseLbl = '⋯ Base A';
     ctx.fillStyle = isNight ? '#c084fc' : '#7c3aed';
     ctx.fillText(baseLbl, lx, ly);
-    lx -= ctx.measureText(baseLbl).width + 12;
+    lx -= ctx.measureText(baseLbl).width + 11;
   }
 
   if (showDryOverlay) {
     const dryLbl = 'h_dry';
     ctx.fillStyle = palette.sageStroke;
     ctx.fillText(dryLbl, lx, ly);
-    lx -= ctx.measureText(dryLbl).width + 14;
+    lx -= ctx.measureText(dryLbl).width + 11;
   }
 
   const curLbl = frame.isDryCured ? 'h_dry(x)' : 'h(x,t)';
   ctx.fillStyle = palette.driveStroke;
   ctx.fillText(`━ ${curLbl}`, lx, ly);
-  lx -= ctx.measureText(`━ ${curLbl}`).width + 12;
+  lx -= ctx.measureText(`━ ${curLbl}`).width + 11;
 
   const initLbl = '╌ h₀(0)';
   ctx.fillStyle = palette.sandStroke;

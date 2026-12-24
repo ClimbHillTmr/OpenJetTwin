@@ -3,7 +3,7 @@ import type { CoupledTwinSnapshot } from '../../contracts/index.ts';
 import type { Language } from '../../utils/themeAndI18n.ts';
 import type { ActiveStage } from '../HeaderBar';
 import {
-  computeWetVsPitchSummary,
+  computeAnisotropicCoalescenceDiagnostic,
   formatOrchardTauCompact,
 } from './stage3TimelineHelpers';
 
@@ -71,9 +71,20 @@ export const UpstreamContextBar: React.FC<UpstreamContextBarProps> = ({
       ? levelingField.meanWetDiameterUm
       : 2 * scale4.wetFootprintRadiusUm;
   const pitchUm = levelingField.meanPitchUm;
-  const { isUnderCoalesced } = computeWetVsPitchSummary(dWetUm, pitchUm);
+  const colSpacingUm = swathPlan.colSpacingMm * 1000;
+  const coalDiag = computeAnisotropicCoalescenceDiagnostic({
+    meanWetDiameterUm: dWetUm,
+    meanPitchUm: pitchUm,
+    colSpacingUm,
+    latticeMode: swathPlan.latticeMode,
+    wettedCoveragePct: levelingField.wettedCoveragePct,
+    coalescenceConnectivityPct: levelingField.coalescenceConnectivityPct,
+    filmRegime: levelingField.filmRegime,
+  });
   const warnStage3 =
-    isUnderCoalesced || levelingField.filmRegime === 'isolated_pinned_caps';
+    coalDiag.kind === 'empty' ||
+    coalDiag.kind === 'isolated_caps' ||
+    coalDiag.kind === 'anisotropic_stripes';
 
   const tauStr =
     levelingField.filmRegime === 'isolated_pinned_caps'
@@ -86,7 +97,7 @@ export const UpstreamContextBar: React.FC<UpstreamContextBarProps> = ({
     'inline-flex items-center gap-1.5 h-full px-2 text-[11.5px] ojt-tabular border-b-2 whitespace-nowrap cursor-pointer';
 
   const getItemStyle = (
-    stage: Exclude<ActiveStage, 'overview'>,
+    stage: Exclude<ActiveStage, 'story' | 'overview'>,
     warn = false
   ): React.CSSProperties => {
     const isActive = activeStage === stage;
@@ -158,22 +169,14 @@ export const UpstreamContextBar: React.FC<UpstreamContextBarProps> = ({
         onClick={() => onSelectStage('leveling')}
         className={itemClass}
         style={getItemStyle('leveling', warnStage3)}
-        title={
-          warnStage3
-            ? zh
-              ? '警告：2R < 点距 a 或处于孤立球冠未并合态，点击进入调整'
-              : 'Warning: 2R < pitch a or isolated pinned caps'
-            : zh
-              ? '点击跳转 3. 铺展与流平'
-              : 'Jump to Stage 3: Spread & Level'
-        }
+        title={zh ? coalDiag.detailZh : coalDiag.detailEn}
       >
         <span style={{ color: warnStage3 ? 'var(--sand)' : 'var(--ink)', fontWeight: 600 }}>
-          {zh ? '流平' : 'Level'}
+          {zh ? '并合' : 'Coalesce'}
         </span>
         <span>
-          2R={dWetUm.toFixed(0)} µm vs a={pitchUm.toFixed(0)} µm · {zh ? '并合' : 'Coal'}{' '}
-          {levelingField.coalescenceConnectivityPct.toFixed(0)}% · τ={tauStr}
+          2R={dWetUm.toFixed(0)} µm · {zh ? coalDiag.shortLabelZh : coalDiag.shortLabelEn} · {zh ? '覆盖' : 'Cov'}{' '}
+          {levelingField.wettedCoveragePct.toFixed(0)}% · τ={tauStr}
         </span>
       </button>
     </div>
