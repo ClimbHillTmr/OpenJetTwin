@@ -36,15 +36,23 @@ export const UpstreamContextBar: React.FC<UpstreamContextBarProps> = ({
   const patternLabel = bmpSummary
     ? '.BMP'
     : controls.importedJob
-      ? 'JOB'
+      ? 'Job'
       : swathPlan.latticeMode === 'hex'
-        ? zh ? '六方Hex' : 'Hex'
-        : zh ? '矩形Rect' : 'Rect';
+        ? zh
+          ? '六方 Hex'
+          : 'Hex'
+        : zh
+          ? '矩形 Rect'
+          : 'Rect';
 
   const rowLabel = swathPlan.singleRowMode
-    ? zh ? '单排' : '1R'
+    ? zh
+      ? '单排'
+      : '1R'
     : preset.geometry.rows === 2
-      ? zh ? '两排' : 'Dual'
+      ? zh
+        ? '两排'
+        : 'Dual'
       : `${preset.geometry.rows}R`;
 
   const abcLabel =
@@ -69,46 +77,40 @@ export const UpstreamContextBar: React.FC<UpstreamContextBarProps> = ({
 
   const tauStr =
     levelingField.filmRegime === 'isolated_pinned_caps'
-      ? zh ? '钉扎' : 'Pinned'
+      ? zh
+        ? '钉扎'
+        : 'Pinned'
       : formatOrchardTauCompact(levelingField.characteristicLevelingTimeMs);
 
-  const pillBase =
-    'inline-flex items-center gap-1 rounded px-2 h-5 text-[10.5px] font-mono ojt-tabular border transition truncate whitespace-nowrap cursor-pointer';
+  const itemClass =
+    'inline-flex items-center gap-1.5 h-full px-2 text-[11.5px] ojt-tabular border-b-2 whitespace-nowrap cursor-pointer';
 
-  const getStyle = (
+  const getItemStyle = (
     stage: Exclude<ActiveStage, 'overview'>,
-    amberAlert = false
+    warn = false
   ): React.CSSProperties => {
     const isActive = activeStage === stage;
-    if (amberAlert) {
-      return {
-        backgroundColor: 'var(--sand-soft)',
-        borderColor: isActive ? 'var(--sand)' : 'var(--sand-border)',
-        color: 'var(--sand)',
-        fontWeight: isActive ? 700 : 600,
-      };
-    }
-    if (isActive) {
-      return {
-        backgroundColor: 'var(--accent-soft)',
-        borderColor: 'var(--accent-border)',
-        color: 'var(--accent)',
-        fontWeight: 700,
-      };
-    }
     return {
-      backgroundColor: 'var(--surface)',
-      borderColor: 'var(--line)',
-      color: 'var(--ink-secondary)',
-      fontWeight: 500,
+      borderBottomColor: warn
+        ? 'var(--sand)'
+        : isActive
+          ? 'var(--accent)'
+          : 'transparent',
+      color: warn
+        ? 'var(--sand)'
+        : isActive
+          ? 'var(--ink)'
+          : 'var(--muted)',
+      fontWeight: isActive ? 600 : 400,
+      transition: 'color 160ms var(--ease-out), border-color 160ms var(--ease-out)',
     };
   };
 
   return (
     <div
-      className="h-7 shrink-0 border-b px-3 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap"
+      className="h-8 shrink-0 border-b px-3.5 flex items-center gap-3 overflow-x-auto whitespace-nowrap"
       style={{
-        backgroundColor: 'var(--surface-subtle)',
+        backgroundColor: 'var(--bg)',
         borderColor: 'var(--line)',
       }}
       aria-label={zh ? '上下游物理参数链路' : 'Upstream-to-downstream parameter chain'}
@@ -116,62 +118,62 @@ export const UpstreamContextBar: React.FC<UpstreamContextBarProps> = ({
       <button
         type="button"
         onClick={() => onSelectStage('jetting')}
-        className={pillBase}
-        style={getStyle('jetting')}
-        title={zh ? '点击跳回 ① 出墨与着陆' : 'Jump to Stage 1: Jetting & Landing'}
+        className={itemClass}
+        style={getItemStyle('jetting')}
+        title={zh ? '点击跳回 1. 出墨与着陆' : 'Jump to Stage 1: Jet & Land'}
       >
-        <strong className="font-sans">
-          {zh ? '① 出墨着陆' : '① Jet & Land'}:
-        </strong>
+        <span style={{ color: 'var(--ink)', fontWeight: 600 }}>
+          {zh ? '出墨' : 'Jet'}
+        </span>
         <span>
-          {vDropStr} pL · {vJetStr} m/s · H₀={h0Str}mm · Δx={lagUm.toFixed(0)}µm
+          {vDropStr} pL · {vJetStr} m/s · H₀={h0Str} mm · Δx={lagUm.toFixed(0)} µm
         </span>
       </button>
 
-      <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-        →
+      <span className="text-[11px]" style={{ color: 'var(--line-strong)' }} aria-hidden="true">
+        /
       </span>
 
       <button
         type="button"
         onClick={() => onSelectStage('plan')}
-        className={pillBase}
-        style={getStyle('plan')}
-        title={zh ? '点击跳转 ② 打印方案' : 'Jump to Stage 2: Print Plan'}
+        className={itemClass}
+        style={getItemStyle('plan')}
+        title={zh ? '点击跳转 2. 打印方案' : 'Jump to Stage 2: Print Plan'}
       >
-        <strong className="font-sans">
-          {zh ? '② 打印方案' : '② Plan'}:
-        </strong>
+        <span style={{ color: 'var(--ink)', fontWeight: 600 }}>
+          {zh ? '方案' : 'Plan'}
+        </span>
         <span>
           {patternLabel} · {swathPlan.passCount}P · {rowLabel} · {abcLabel}
         </span>
       </button>
 
-      <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
-        →
+      <span className="text-[11px]" style={{ color: 'var(--line-strong)' }} aria-hidden="true">
+        /
       </span>
 
       <button
         type="button"
         onClick={() => onSelectStage('leveling')}
-        className={pillBase}
-        style={getStyle('leveling', warnStage3)}
+        className={itemClass}
+        style={getItemStyle('leveling', warnStage3)}
         title={
           warnStage3
             ? zh
-              ? '警告：2R < 点距 a 或处于孤立球冠未并合态，点击进入 ③ 调整铺展或加密点距'
-              : 'Warning: 2R < pitch a or isolated pinned caps — click to inspect Stage 3'
+              ? '警告：2R < 点距 a 或处于孤立球冠未并合态，点击进入调整'
+              : 'Warning: 2R < pitch a or isolated pinned caps'
             : zh
-              ? '点击跳转 ③ 铺展与流平'
+              ? '点击跳转 3. 铺展与流平'
               : 'Jump to Stage 3: Spread & Level'
         }
       >
-        <strong className="font-sans">
-          {zh ? '③ 铺展流平' : '③ Leveling'}:
-        </strong>
+        <span style={{ color: warnStage3 ? 'var(--sand)' : 'var(--ink)', fontWeight: 600 }}>
+          {zh ? '流平' : 'Level'}
+        </span>
         <span>
-          2R={dWetUm.toFixed(0)}µm vs a={pitchUm.toFixed(0)}µm ·{' '}
-          {zh ? '并合' : 'Coal'} {levelingField.coalescenceConnectivityPct.toFixed(0)}% · τ={tauStr}
+          2R={dWetUm.toFixed(0)} µm vs a={pitchUm.toFixed(0)} µm · {zh ? '并合' : 'Coal'}{' '}
+          {levelingField.coalescenceConnectivityPct.toFixed(0)}% · τ={tauStr}
         </span>
       </button>
     </div>

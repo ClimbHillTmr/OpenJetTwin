@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 
 // Configured with relative base './' for zero-config GitHub Pages deployment
@@ -9,6 +10,10 @@ export default defineConfig({
   },
   build: {
     rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'index.html'),
+        showcase: resolve(__dirname, 'showcase.html'),
+      },
       output: {
         manualChunks: {
           three: ['three'],

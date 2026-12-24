@@ -132,7 +132,7 @@ export default function App(): React.ReactElement {
     document.documentElement.dataset.themeMode = themeMode;
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     const tc = document.getElementById('meta-theme-color');
-    if (tc) tc.setAttribute('content', res === 'dark' ? '#11262e' : '#edf3f4');
+    if (tc) tc.setAttribute('content', res === 'dark' ? '#0b0d11' : '#ffffff');
     try {
       if (themeMode === 'auto') localStorage.removeItem('openjettwin-theme-mode');
       else localStorage.setItem('openjettwin-theme-mode', themeMode);

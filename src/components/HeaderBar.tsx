@@ -1,8 +1,7 @@
 import React from 'react';
 import {
   Check,
-  ChevronRight,
-  LayoutGrid,
+  Compass,
   Link2,
   Moon,
   SlidersHorizontal,
@@ -33,28 +32,29 @@ export interface HeaderBarProps {
   recipeCopied?: boolean;
 }
 
-export const BrandEmblem: React.FC<{ size?: number }> = ({ size = 24 }) => (
+export const BrandEmblem: React.FC<{ size?: number }> = ({ size = 22 }) => (
   <svg
     width={size}
     height={size}
     viewBox="0 0 128 128"
     fill="none"
     aria-hidden="true"
-    className="shrink-0 drop-shadow-sm"
+    className="shrink-0"
   >
-    <rect width="128" height="128" rx="30" fill="#1B4B57" />
-    <circle cx="93.5" cy="36.5" r="7" fill="#D6B59A" />
+    <rect width="128" height="128" rx="26" fill="var(--accent)" />
+    <circle cx="94" cy="36" r="7.5" fill="var(--accent-ink)" fillOpacity="0.88" />
     <path
-      d="M23 76L54.5 41.5L73 61.5L80.5 53.5L105 78.5"
-      stroke="#F3EDE2"
-      strokeWidth="9.5"
+      d="M24 76L55 42L73 61L81 53L104 78"
+      stroke="var(--accent-ink)"
+      strokeWidth="9"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
     <path
-      d="M23 95.5C35 95.5 41.5 85.5 54 85.5C66.5 85.5 72.5 96.5 85 96.5C94.5 96.5 99.5 91.5 105 87.5"
-      stroke="#8BCAC8"
-      strokeWidth="9.5"
+      d="M24 95C36 95 42 86 54 86C66 86 73 96 85 96C94 96 99 91 104 88"
+      stroke="var(--accent-ink)"
+      strokeOpacity="0.6"
+      strokeWidth="8.5"
       strokeLinecap="round"
     />
   </svg>
@@ -81,140 +81,104 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 }) => {
   const zh = lang === 'zh';
   const isDark = resolvedTheme === 'dark';
-  const themeBadge = themeMode === 'auto' ? 'AUTO' : isDark ? 'NIGHT' : 'DAY';
+  const themeLabel =
+    themeMode === 'auto'
+      ? zh
+        ? '自动'
+        : 'Auto'
+      : isDark
+        ? zh
+          ? '深色'
+          : 'Dark'
+        : zh
+          ? '浅色'
+          : 'Light';
 
-  const causalStages: { id: Exclude<ActiveStage, 'overview'>; num: string; label: string }[] = [
-    { id: 'jetting', num: '1', label: zh ? '出墨与着陆' : 'Jet & Land' },
-    { id: 'plan', num: '2', label: zh ? '打印方案' : 'Print Plan' },
-    { id: 'leveling', num: '3', label: zh ? '铺展与流平' : 'Spread & Level' },
+  const stageTabs: { id: ActiveStage; label: string }[] = [
+    { id: 'jetting', label: zh ? '1. 出墨与着陆' : '1. Jet & Land' },
+    { id: 'plan', label: zh ? '2. 打印方案' : '2. Print Plan' },
+    { id: 'leveling', label: zh ? '3. 铺展与流平' : '3. Spread & Level' },
+    { id: 'overview', label: zh ? '科研图谱' : 'Research Visuals' },
   ];
 
   return (
     <header
-      className="h-11 shrink-0 z-30 border-b backdrop-blur-md px-3 flex items-center justify-between gap-2 whitespace-nowrap transition-colors"
+      className="h-11 shrink-0 z-30 border-b px-3.5 flex items-center justify-between gap-3 whitespace-nowrap"
       style={{
         backgroundColor: 'var(--header-bg)',
         borderColor: 'var(--line)',
       }}
     >
-      {/* Left: Brand Identity */}
+      {/* Left: Strong architectural brand wordmark */}
       <button
         type="button"
         onClick={() => onSelectStage('jetting')}
-        className="flex items-center gap-1.5 text-left hover:opacity-90 transition shrink-0"
+        className="flex items-center gap-2 text-left shrink-0 focus:outline-none"
       >
-        <BrandEmblem size={24} />
-        <strong
-          className="text-sm font-bold tracking-tight"
+        <BrandEmblem size={22} />
+        <span
+          className="text-[15px] font-bold tracking-tight"
           style={{ letterSpacing: '-0.03em', color: 'var(--ink)' }}
         >
           OpenJetTwin
-        </strong>
+        </span>
       </button>
 
-      {/* Center: Causal 3-Pillar Pill Bar + Pipeline Overview */}
+      {/* Center: Connected segmented stage tabs (DemoLab non-button selection control) */}
       <nav
-        aria-label={zh ? '三支柱因果阶段导航' : 'Three-pillar causal stage navigation'}
-        className="flex items-center gap-0.5 rounded-lg border px-1 py-0.5 shrink-0"
+        role="tablist"
+        aria-label={zh ? '三支柱因果阶段与科研图谱导航' : 'Causal stage and research visuals navigation'}
+        className="inline-flex items-center rounded-md p-0.5 border shrink-0"
         style={{
           backgroundColor: 'var(--surface-subtle)',
-          borderColor: 'var(--line-strong)',
+          borderColor: 'var(--line)',
         }}
       >
-        {causalStages.map((st, idx) => {
-          const active = activeStage === st.id;
+        {stageTabs.map((tab) => {
+          const active = activeStage === tab.id;
+          const isVisuals = tab.id === 'overview';
           return (
-            <React.Fragment key={st.id}>
-              {idx > 0 && (
-                <ChevronRight
-                  className="h-3 w-3 shrink-0"
-                  style={{ color: 'var(--muted)' }}
-                  aria-hidden="true"
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onSelectStage(tab.id)}
+              className="inline-flex items-center gap-1.5 rounded-[5px] px-2.5 h-7 text-[12px] font-medium whitespace-nowrap"
+              style={{
+                backgroundColor: active ? 'var(--surface)' : 'transparent',
+                color: active ? 'var(--ink)' : 'var(--muted)',
+                fontWeight: active ? 600 : 500,
+                boxShadow: active ? 'var(--shadow-sm)' : 'none',
+                transition: 'background-color 160ms var(--ease-out), color 160ms var(--ease-out)',
+              }}
+            >
+              {isVisuals && (
+                <Compass
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: active ? 'var(--accent)' : 'var(--muted)' }}
                 />
               )}
-              <button
-                type="button"
-                onClick={() => onSelectStage(st.id)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition"
-                style={
-                  active
-                    ? {
-                        backgroundColor: 'var(--surface)',
-                        color: 'var(--accent)',
-                        border: '1px solid var(--accent-border)',
-                        boxShadow: 'var(--shadow-sm)',
-                      }
-                    : {
-                        color: 'var(--ink-secondary)',
-                        border: '1px solid transparent',
-                      }
-                }
-              >
-                <span
-                  className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[9.5px] font-mono"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--accent)',
-                          color: 'var(--accent-ink)',
-                        }
-                      : {
-                          backgroundColor: 'var(--line)',
-                          color: 'var(--ink)',
-                        }
-                  }
-                >
-                  {st.num}
-                </span>
-                <span>{st.label}</span>
-              </button>
-            </React.Fragment>
+              <span>{tab.label}</span>
+            </button>
           );
         })}
-
-        <span
-          className="h-3.5 w-px mx-0.5"
-          style={{ backgroundColor: 'var(--line-strong)' }}
-          aria-hidden="true"
-        />
-
-        <button
-          type="button"
-          onClick={() => onSelectStage('overview')}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition"
-          style={
-            activeStage === 'overview'
-              ? {
-                  backgroundColor: 'var(--surface)',
-                  color: 'var(--accent)',
-                  border: '1px solid var(--accent-border)',
-                  boxShadow: 'var(--shadow-sm)',
-                }
-              : {
-                  color: 'var(--ink-secondary)',
-                  border: '1px solid transparent',
-                }
-          }
-        >
-          <LayoutGrid className="h-3 w-3" />
-          <span>{zh ? '总览' : 'Overview'}</span>
-        </button>
       </nav>
 
-      {/* Right: Head Preset + Engineering Drawer + Theme + Language */}
+      {/* Right: Preset selector + Engineering drawer + Utilities */}
       <div className="flex items-center gap-1.5 shrink-0">
         <label
-          className="flex items-center rounded-md border px-2 h-7 text-[11.5px] shadow-sm"
+          className="flex items-center rounded-md border px-2 h-7 text-[12px]"
           style={{
             backgroundColor: 'var(--surface)',
-            borderColor: 'var(--line-strong)',
+            borderColor: 'var(--line)',
           }}
         >
           <select
             aria-label={zh ? '选择喷头预设' : 'Select printhead preset'}
             value={activePresetId}
             onChange={(e) => onSelectPreset(e.target.value)}
-            className="bg-transparent font-medium focus:outline-none max-w-[148px] truncate cursor-pointer ojt-tabular"
+            className="bg-transparent font-medium focus:outline-none max-w-[144px] truncate cursor-pointer ojt-tabular"
             style={{ color: 'var(--ink)' }}
           >
             {presets.map((p) => (
@@ -235,7 +199,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           type="button"
           onClick={onToggleDrawer}
-          className={`ojt-btn h-7 !px-2 !py-0 !text-[11.5px] relative ${drawerOpen ? 'ojt-btn-primary' : ''}`}
+          className={`ojt-btn h-7 !px-2.5 !py-0 !text-[12px] relative ${drawerOpen ? 'ojt-btn-primary' : ''}`}
           title={
             auxiliaryWarningTitle ??
             (zh
@@ -243,14 +207,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               : 'Open Auxiliary Engineering & Calibration Drawer')
           }
         >
-          <SlidersHorizontal className="h-3 w-3" />
+          <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>{zh ? '工程辅控' : 'Engineering'}</span>
           {hasAuxiliaryWarning && (
             <span
               className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{
-                backgroundColor: drawerOpen ? '#fbbf24' : '#d97706',
-                boxShadow: '0 0 0 2px var(--surface)',
+                backgroundColor: drawerOpen ? '#fbbf24' : 'var(--sand)',
               }}
               aria-label={zh ? '存在工程约束告警' : 'Auxiliary constraint warning'}
             />
@@ -261,7 +224,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <button
             type="button"
             onClick={onCopyRecipeLink}
-            className="ojt-btn h-7 !px-2 !py-0 !text-[11px] font-medium"
+            className="ojt-btn h-7 !px-2 !py-0 !text-[12px]"
             title={
               zh
                 ? '复制当前工艺配方链接（含参数哈希，可直接分享复现）'
@@ -270,12 +233,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             aria-label={zh ? '复制配方链接' : 'Copy recipe link'}
           >
             {recipeCopied ? (
-              <Check className="h-3 w-3" style={{ color: 'var(--sage)' }} />
+              <Check className="h-3.5 w-3.5" style={{ color: 'var(--sage)' }} />
             ) : (
-              <Link2 className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+              <Link2 className="h-3.5 w-3.5" style={{ color: 'var(--muted)' }} />
             )}
             <span className="hidden lg:inline">
-              {recipeCopied ? (zh ? '已复制' : 'Copied') : zh ? '配方链接' : 'Share'}
+              {recipeCopied ? (zh ? '已复制' : 'Copied') : zh ? '分享配方' : 'Share'}
             </span>
           </button>
         )}
@@ -283,22 +246,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           type="button"
           onClick={onCycleTheme}
-          className="ojt-btn h-7 !px-2 !py-0 font-medium !text-[11px]"
+          className="ojt-btn h-7 !px-2 !py-0 !text-[12px]"
           title={solarSummary}
           aria-label={solarSummary}
         >
           {isDark ? (
-            <Moon className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+            <Moon className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
           ) : (
-            <Sun className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+            <Sun className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
           )}
-          <span className="hidden md:inline font-mono text-[10px]">{themeBadge}</span>
+          <span className="hidden md:inline">{themeLabel}</span>
         </button>
 
         <button
           type="button"
           onClick={onToggleLanguage}
-          className="ojt-btn h-7 !px-2 !py-0 !text-[11px] font-semibold tracking-wide min-w-[34px]"
+          className="ojt-btn h-7 !px-2 !py-0 !text-[12px] min-w-[34px]"
           aria-label={zh ? 'Switch to English' : '切换为中文'}
         >
           {zh ? 'EN' : '中'}
