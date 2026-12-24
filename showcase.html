@@ -13,7 +13,12 @@
     <link rel="stylesheet" href="/src/showcase/showcase.css" />
   </head>
   <body>
-    <!-- Bar-free corner header: hidden at p = 0, revealed cleanly on scroll -->
+    <!-- Beat-0 gated boot loader (hidden immediately in ?screenshot=1 mode) -->
+    <div id="stage-loader" class="stage-loader" aria-hidden="true">
+      <div class="loader-mark">OpenJetTwin</div>
+    </div>
+
+    <!-- Bar-free corner header: hidden at p = 0, revealed cleanly once scrolling begins -->
     <header id="corner-header" class="corner-header" aria-hidden="true" inert>
       <a href="#top" id="brand-home" class="corner-brand">
         <svg width="20" height="20" viewBox="0 0 128 128" fill="none" aria-hidden="true">
@@ -35,107 +40,25 @@
     <!-- Fixed full-viewport 2.5D multi-plane stage -->
     <main id="stage" class="stage" aria-label="OpenJetTwin 2.5D Physics Story">
       <div id="frame-169" class="frame-169">
-        <!-- SCENE 0: OPENING COVER (Monumental Z-Sandwiched Title) -->
+        <!-- SCENE 0: OPENING COVER (3-plane photographic + RGBA stack with Z-Sandwiched Title) -->
         <section class="scene" data-scene="0" aria-label="Opening Cover">
-          <div class="plane z-scene" data-depth="1.0">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <radialGradient id="s0-bg" cx="52%" cy="44%" r="70%">
-                  <stop offset="0%" stop-color="#162836" />
-                  <stop offset="52%" stop-color="#0d1720" />
-                  <stop offset="100%" stop-color="#090c11" />
-                </radialGradient>
-                <radialGradient id="s0-glow" cx="50%" cy="62%" r="36%">
-                  <stop offset="0%" stop-color="#4cc3d9" stop-opacity="0.28" />
-                  <stop offset="55%" stop-color="#1f6f54" stop-opacity="0.09" />
-                  <stop offset="100%" stop-color="#090c11" stop-opacity="0" />
-                </radialGradient>
-                <linearGradient id="s0-wafer" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#1c3442" stop-opacity="0.72" />
-                  <stop offset="100%" stop-color="#0a0e14" stop-opacity="0.96" />
-                </linearGradient>
-              </defs>
-              <rect width="1920" height="1080" fill="url(#s0-bg)" />
-              <rect width="1920" height="1080" fill="url(#s0-glow)" />
-              <!-- Subtle cleanroom optical grid lines -->
-              <g stroke="#4cc3d9" stroke-opacity="0.07" stroke-width="1">
-                <line x1="0" y1="740" x2="1920" y2="740" />
-                <line x1="0" y1="790" x2="1920" y2="790" />
-                <line x1="0" y1="860" x2="1920" y2="860" />
-                <line x1="0" y1="955" x2="1920" y2="955" />
-                <line x1="960" y1="740" x2="960" y2="1080" />
-                <line x1="780" y1="740" x2="540" y2="1080" />
-                <line x1="1140" y1="740" x2="1380" y2="1080" />
-                <line x1="600" y1="740" x2="120" y2="1080" />
-                <line x1="1320" y1="740" x2="1800" y2="1080" />
-              </g>
-              <!-- Distant wafer horizon plane -->
-              <ellipse cx="960" cy="830" rx="1080" ry="220" fill="url(#s0-wafer)" stroke="#4cc3d9" stroke-opacity="0.22" stroke-width="1.5" />
-              <ellipse cx="960" cy="830" rx="740" ry="132" fill="none" stroke="#4cc3d9" stroke-opacity="0.14" stroke-width="1" />
-              <!-- Acoustic ripple rings on distant horizon -->
-              <circle cx="960" cy="540" r="320" fill="none" stroke="#4cc3d9" stroke-opacity="0.09" stroke-width="1.2" />
-              <circle cx="960" cy="540" r="460" fill="none" stroke="#4cc3d9" stroke-opacity="0.05" stroke-width="1" />
-            </svg>
+          <div class="plane z-scene" data-depth="1.0" data-pan-y="-14">
+            <img src="./showcase/s0-scene.webp" alt="" class="plate-img" data-beat0="1" />
           </div>
 
-          <!-- Z-Sandwiched Monumental Cover Title (sits between z-scene and z-mid/z-near) -->
+          <!-- Monumental Z-Sandwiched Cover Title (between z-scene and z-mid/z-near) -->
           <div class="cover-title-layer" id="cover-title-layer">
             <h1 class="cover-wordmark">OpenJetTwin</h1>
           </div>
 
-          <!-- Midground grounded subject: suspended picoliter droplet column & specular core -->
-          <div class="plane z-mid" data-depth="1.75">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <radialGradient id="drop-sphere" cx="38%" cy="32%" r="64%">
-                  <stop offset="0%" stop-color="#c4f3fa" />
-                  <stop offset="32%" stop-color="#4cc3d9" />
-                  <stop offset="78%" stop-color="#14566e" />
-                  <stop offset="100%" stop-color="#091b24" />
-                </radialGradient>
-                <linearGradient id="ligament-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#4cc3d9" stop-opacity="0.18" />
-                  <stop offset="50%" stop-color="#7ce0f0" stop-opacity="0.88" />
-                  <stop offset="100%" stop-color="#1a6c85" stop-opacity="0.95" />
-                </linearGradient>
-              </defs>
-              <!-- Upper meniscus neck descending behind/across the center of the wordmark -->
-              <path d="M 946 0 L 974 0 C 974 165 966 290 964 410 C 962 460 958 460 956 410 C 954 290 946 165 946 0 Z" fill="url(#ligament-grad)" />
-              <!-- Primary suspended picoliter droplet partially overlapping the lower edge of cover title -->
-              <circle cx="960" cy="600" r="118" fill="url(#drop-sphere)" />
-              <ellipse cx="922" cy="558" rx="34" ry="20" transform="rotate(-28 922 558)" fill="#e8fbff" fill-opacity="0.72" />
-              <circle cx="998" cy="648" r="14" fill="#63d7eb" fill-opacity="0.34" />
-              <!-- Secondary trailing micro-drop -->
-              <circle cx="960" cy="436" r="18" fill="url(#drop-sphere)" />
-              <!-- Reflection halo on lower substrate -->
-              <ellipse cx="960" cy="832" rx="140" ry="22" fill="#4cc3d9" fill-opacity="0.22" />
-              <ellipse cx="960" cy="832" rx="64" ry="9" fill="#8be8f7" fill-opacity="0.36" />
-            </svg>
+          <div class="plane z-mid" data-depth="1.75" data-anchor="top">
+            <img src="./showcase/s0-mid.webp" alt="" class="plate-img" data-beat0="1" />
           </div>
 
-          <!-- Near-lens foreground aperture framing (outer edges, faster parallax) -->
-          <div class="plane z-near" data-depth="2.7">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <linearGradient id="nozzle-metal-l" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#1c232d" />
-                  <stop offset="100%" stop-color="#0d1118" />
-                </linearGradient>
-                <linearGradient id="nozzle-metal-r" x1="1" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#1c232d" />
-                  <stop offset="100%" stop-color="#0d1118" />
-                </linearGradient>
-              </defs>
-              <!-- Left and right precision silicon orifice lip overhangs bled off top/side borders -->
-              <path d="M 0 0 L 760 0 L 796 86 L 690 124 L 0 124 Z" fill="url(#nozzle-metal-l)" stroke="#384454" stroke-width="1.5" />
-              <path d="M 1920 0 L 1160 0 L 1124 86 L 1230 124 L 1920 124 Z" fill="url(#nozzle-metal-r)" stroke="#384454" stroke-width="1.5" />
-              <!-- Subtle bottom optical bench edge anchors -->
-              <path d="M 0 980 L 420 1030 L 460 1080 L 0 1080 Z" fill="#0d1118" fill-opacity="0.92" />
-              <path d="M 1920 980 L 1500 1030 L 1460 1080 L 1920 1080 Z" fill="#0d1118" fill-opacity="0.92" />
-            </svg>
+          <div class="plane z-near" data-depth="2.65" data-anchor="frame">
+            <img src="./showcase/s0-near.webp" alt="" class="plate-img" data-beat0="1" />
           </div>
 
-          <!-- Clean bottom-center cover subtitle & single primary CTA in calm negative space -->
           <div class="copy-pocket copy-cover" data-copy="0">
             <p class="cover-lead" data-i18n="s0Lead">
               从压电声腔微秒脉冲到纳米薄膜流平的耦合数字孪生，全流程显式国际单位制实时解算。
@@ -146,235 +69,90 @@
           </div>
         </section>
 
-        <!-- SCENE 1: PIEZO CAVITY ACOUSTICS -->
+        <!-- SCENE 1: PIEZO CAVITY ACOUSTICS (Left calm obsidian pocket + Right 3-plane cutaway) -->
         <section class="scene" data-scene="1" aria-label="Piezoelectric Cavity Acoustics">
-          <div class="plane z-scene" data-depth="1.0">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <linearGradient id="s1-bg" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#0b1017" />
-                  <stop offset="55%" stop-color="#10202b" />
-                  <stop offset="100%" stop-color="#0a0d12" />
-                </linearGradient>
-              </defs>
-              <rect width="1920" height="1080" fill="url(#s1-bg)" />
-              <!-- Acoustic pressure field standing waves on the right half -->
-              <g transform="translate(1060, 540)" fill="none">
-                <circle r="160" stroke="#4cc3d9" stroke-opacity="0.28" stroke-width="2" />
-                <circle r="270" stroke="#4cc3d9" stroke-opacity="0.18" stroke-width="1.6" />
-                <circle r="390" stroke="#4cc3d9" stroke-opacity="0.11" stroke-width="1.2" />
-                <circle r="520" stroke="#4cc3d9" stroke-opacity="0.06" stroke-width="1" />
-              </g>
-              <!-- Clean 5-phase waveform silhouette spanning lower right -->
-              <path
-                d="M 880 760 L 980 760 L 1010 830 L 1090 830 L 1120 760 L 1175 760 L 1205 560 L 1365 560 L 1395 760 L 1430 825 L 1510 825 L 1545 760 Q 1620 720 1690 760 T 1860 760"
-                fill="none"
-                stroke="#4cc3d9"
-                stroke-opacity="0.45"
-                stroke-width="3"
-                stroke-linejoin="round"
-              />
-            </svg>
+          <div class="plane z-scene" data-depth="1.0" data-pan-x="16">
+            <img src="./showcase/s1-scene.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-mid" data-depth="1.85">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- Precision cutaway PZT chamber on right-center -->
-              <g transform="translate(1080, 120)">
-                <rect x="60" y="30" width="460" height="46" rx="4" fill="#1b2633" stroke="#4cc3d9" stroke-width="2" />
-                <path d="M 60 76 L 520 76 L 520 420 L 346 520 L 346 660 L 234 660 L 234 520 L 60 420 Z" fill="#133342" fill-opacity="0.72" stroke="#7cd7e8" stroke-width="2.2" />
-                <!-- Pressure wave inside chamber -->
-                <path d="M 96 250 Q 190 165 290 250 T 484 250" fill="none" stroke="#e0a65c" stroke-width="3.5" />
-                <!-- Meniscus and pinching drop -->
-                <path d="M 234 660 Q 290 704 346 660" fill="none" stroke="#4cc3d9" stroke-width="3.5" />
-                <path d="M 282 680 C 280 740 282 785 290 828 C 298 785 300 740 298 680" fill="#4cc3d9" fill-opacity="0.68" />
-                <circle cx="290" cy="862" r="34" fill="#4cc3d9" />
-              </g>
-            </svg>
+          <div class="plane z-mid" data-depth="1.8" data-anchor="bottom-right">
+            <img src="./showcase/s1-mid.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-near" data-depth="2.8">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- Right-edge dark silicon block frame -->
-              <path d="M 1660 0 L 1920 0 L 1920 1080 L 1720 1080 L 1720 740 L 1660 660 Z" fill="#0c1016" stroke="#252f3d" stroke-width="1.5" />
-            </svg>
+          <div class="plane z-near" data-depth="2.7" data-anchor="right">
+            <img src="./showcase/near-rail-right.webp" alt="" class="plate-img" />
           </div>
 
-          <!-- Calm left-side copy pocket -->
           <div class="copy-pocket copy-left" data-copy="1">
             <h2 class="beat-heading" data-i18n="s1Title">半波谐振驱动，锁住单一稳定微滴</h2>
             <p class="beat-body" data-i18n="s1Body">
-              五段式梯形压电波形精准匹配声腔半波传播时间，在推墨与尾抑制之间消弭残余振荡，实时求解 Ohnesorge、Weber 与 Z 数，避开卫星滴与高黏阻滞区。
+              五段式梯形压电波形精准匹配声腔半波传播时间，在推墨与尾抑制之间消弭残余振荡，实时求解无量纲判据，避开卫星滴与高黏阻滞区。
             </p>
           </div>
         </section>
 
-        <!-- SCENE 2: STANDOFF BALLISTICS & AERO DRIFT -->
+        <!-- SCENE 2: STANDOFF BALLISTICS (Left 3-plane strobe droplets + Right calm obsidian pocket) -->
         <section class="scene" data-scene="2" aria-label="Standoff Ballistics">
-          <div class="plane z-scene" data-depth="1.0">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <linearGradient id="s2-bg" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#0b1118" />
-                  <stop offset="68%" stop-color="#111d27" />
-                  <stop offset="100%" stop-color="#090c11" />
-                </linearGradient>
-              </defs>
-              <rect width="1920" height="1080" fill="url(#s2-bg)" />
-              <!-- Couette shear airflow streamlines across standoff air gap -->
-              <g stroke="#4cc3d9" stroke-opacity="0.16" stroke-width="1.4" fill="none">
-                <path d="M 0 310 Q 520 296 1040 316 T 1920 304" />
-                <path d="M 0 430 Q 540 415 1080 436 T 1920 422" />
-                <path d="M 0 560 Q 560 548 1120 566 T 1920 554" />
-                <path d="M 0 690 Q 580 680 1160 694 T 1920 684" />
-              </g>
-              <!-- Substrate landing plane -->
-              <rect x="0" y="830" width="1920" height="250" fill="#0d131c" />
-              <line x1="0" y1="830" x2="1920" y2="830" stroke="#4cc3d9" stroke-opacity="0.38" stroke-width="2" />
-            </svg>
+          <div class="plane z-scene" data-depth="1.0" data-pan-x="-18">
+            <img src="./showcase/s2-scene.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-mid" data-depth="1.9">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- High-speed scan nozzle carriage moving rightward on left half -->
-              <rect x="260" y="130" width="220" height="72" rx="6" fill="#182330" stroke="#4cc3d9" stroke-width="2" />
-              <line x1="370" y1="202" x2="370" y2="830" stroke="#8b95a3" stroke-opacity="0.35" stroke-dasharray="8 8" stroke-width="1.6" />
-              <!-- Curved main ballistic trajectory -->
-              <path d="M 370 202 Q 520 490 675 830" fill="none" stroke="#4cc3d9" stroke-width="4" />
-              <!-- Satellite trailing arc -->
-              <path d="M 370 202 Q 575 510 785 830" fill="none" stroke="#e0a65c" stroke-width="2.2" stroke-dasharray="10 8" />
-              <!-- Strobe droplet snapshots along trajectory -->
-              <circle cx="436" cy="340" r="16" fill="#4cc3d9" fill-opacity="0.45" />
-              <circle cx="512" cy="494" r="20" fill="#4cc3d9" fill-opacity="0.72" />
-              <circle cx="598" cy="668" r="24" fill="#4cc3d9" />
-              <circle cx="675" cy="830" r="14" fill="#7ee0f2" />
-              <circle cx="628" cy="596" r="9" fill="#e0a65c" />
-            </svg>
+          <div class="plane z-mid" data-depth="1.85">
+            <img src="./showcase/s2-mid.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-near" data-depth="2.9">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- Left bottom metrology stage lip -->
-              <path d="M 0 880 L 340 880 L 420 1080 L 0 1080 Z" fill="#0a0e14" stroke="#26303d" stroke-width="1.5" />
-            </svg>
+          <div class="plane z-near" data-depth="2.75" data-anchor="left">
+            <img src="./showcase/near-rail-left.webp" alt="" class="plate-img" />
           </div>
 
-          <!-- Calm right-side copy pocket -->
           <div class="copy-pocket copy-right" data-copy="2">
             <h2 class="beat-heading" data-i18n="s2Title">预判毫米气隙中的空气阻力与偏置</h2>
             <p class="beat-body" data-i18n="s2Body">
-              高速扫描下，微滴穿越工作距时会受空气阻力与库埃特剪切流影响而产生着陆滞后。模型显式积分飞行时间、末速衰减与前馈补偿量，让落点误差尽在掌控。
+              高速扫描下，微滴穿越工作距时会受空气阻力与剪切气流影响而产生着陆滞后。模型显式积分飞行时间、末速衰减与前馈补偿量，收紧落点偏差。
             </p>
           </div>
         </section>
 
-        <!-- SCENE 3: MULTI-PASS HEXAGONAL SWATH & ABC PHASE -->
+        <!-- SCENE 3: MULTI-PASS HEXAGONAL LATTICE (Left calm obsidian pocket + Right 3-plane hex array) -->
         <section class="scene" data-scene="3" aria-label="Multi-Pass Hexagonal Architecture">
-          <div class="plane z-scene" data-depth="1.0">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <radialGradient id="s3-bg" cx="46%" cy="52%" r="68%">
-                  <stop offset="0%" stop-color="#13252c" />
-                  <stop offset="60%" stop-color="#0c141c" />
-                  <stop offset="100%" stop-color="#090c11" />
-                </radialGradient>
-              </defs>
-              <rect width="1920" height="1080" fill="url(#s3-bg)" />
-              <!-- Subtle hexagonal lattice backdrop -->
-              <g stroke="#58c096" stroke-opacity="0.16" stroke-width="1.2" fill="none">
-                <polygon points="1080,260 1160,306 1160,398 1080,444 1000,398 1000,306" />
-                <polygon points="1240,260 1320,306 1320,398 1240,444 1160,398 1160,306" />
-                <polygon points="1400,260 1480,306 1480,398 1400,444 1320,398 1320,306" />
-                <polygon points="1160,398 1240,444 1240,536 1160,582 1080,536 1080,444" />
-                <polygon points="1320,398 1400,444 1400,536 1320,582 1240,536 1240,444" />
-                <polygon points="1080,536 1160,582 1160,674 1080,720 1000,674 1000,582" />
-                <polygon points="1240,536 1320,582 1320,674 1240,720 1160,674 1160,582" />
-                <polygon points="1400,536 1480,582 1480,674 1400,720 1320,674 1320,582" />
-              </g>
-            </svg>
+          <div class="plane z-scene" data-depth="1.0" data-pan-x="14">
+            <img src="./showcase/s3-scene.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-mid" data-depth="1.8">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- Multi-pass color-coded hexagonal droplet nodes (Phase A/B/C) -->
-              <g>
-                <circle cx="1080" cy="352" r="24" fill="#4cc3d9" />
-                <circle cx="1240" cy="352" r="24" fill="#58c096" />
-                <circle cx="1400" cy="352" r="24" fill="#e0a65c" />
-                <circle cx="1160" cy="490" r="24" fill="#58c096" />
-                <circle cx="1320" cy="490" r="24" fill="#e0a65c" />
-                <circle cx="1480" cy="490" r="24" fill="#4cc3d9" />
-                <circle cx="1080" cy="628" r="24" fill="#e0a65c" />
-                <circle cx="1240" cy="628" r="24" fill="#4cc3d9" />
-                <circle cx="1400" cy="628" r="24" fill="#58c096" />
-              </g>
-            </svg>
+          <div class="plane z-mid" data-depth="1.8" data-anchor="bottom-right">
+            <img src="./showcase/s3-mid.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-near" data-depth="2.8">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- Top-right dual-row printhead bar edge -->
-              <path d="M 1220 0 L 1920 0 L 1920 165 L 1300 165 Z" fill="#0d1219" stroke="#2a3647" stroke-width="1.5" />
-            </svg>
+          <div class="plane z-near" data-depth="2.7" data-anchor="right">
+            <img src="./showcase/near-rail-right.webp" alt="" class="plate-img" />
           </div>
 
           <div class="copy-pocket copy-left" data-copy="3">
             <h2 class="beat-heading" data-i18n="s3Title">多道六方交错与三相串扰隔离</h2>
             <p class="beat-body" data-i18n="s3Body">
-              将相邻喷孔拆分至独立扫描趟次与 A-B-C 三相时序，消除共享压电壁声学串扰与莫尔条纹，同时保持高密度六方晶格覆盖与单场周期效率。
+              将相邻喷孔拆分至独立扫描趟次与 A/B/C 三相时序，消除共享压电壁声学串扰与莫尔条纹，兼顾高密度六方晶格覆盖与单场周期效率。
             </p>
           </div>
         </section>
 
-        <!-- SCENE 4: FINALE - 2D SPECTRAL ORCHARD THIN-FILM LEVELING -->
+        <!-- SCENE 4: FINALE - 2D SPECTRAL ORCHARD LEVELING (Top calm pocket + Bottom 3-plane film horizon) -->
         <section class="scene" data-scene="4" aria-label="2D Spectral Orchard Thin-Film Leveling">
-          <div class="plane z-scene" data-depth="1.0">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <defs>
-                <linearGradient id="s4-bg" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#0a0e14" />
-                  <stop offset="56%" stop-color="#11252e" />
-                  <stop offset="100%" stop-color="#0b151c" />
-                </linearGradient>
-                <linearGradient id="film-wave" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0%" stop-color="#1f6f54" stop-opacity="0.35" />
-                  <stop offset="50%" stop-color="#4cc3d9" stop-opacity="0.52" />
-                  <stop offset="100%" stop-color="#1f6f54" stop-opacity="0.35" />
-                </linearGradient>
-              </defs>
-              <rect width="1920" height="1080" fill="url(#s4-bg)" />
-              <!-- Smooth leveled thin-film surface horizon -->
-              <path d="M 0 700 C 320 676 640 724 960 698 C 1280 674 1600 718 1920 696 L 1920 1080 L 0 1080 Z" fill="url(#film-wave)" />
-              <path d="M 0 700 C 320 676 640 724 960 698 C 1280 674 1600 718 1920 696" fill="none" stroke="#58c096" stroke-width="3" />
-            </svg>
+          <div class="plane z-scene" data-depth="1.0" data-pan-y="14">
+            <img src="./showcase/s4-scene.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-mid" data-depth="1.75">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <!-- Dashed initial droplet peaks relaxing down to leveled film -->
-              <path
-                d="M 140 730 Q 280 560 420 730 Q 560 560 700 730 Q 840 560 980 730 Q 1120 560 1260 730 Q 1400 560 1540 730 Q 1680 560 1820 730"
-                fill="none"
-                stroke="#8b95a3"
-                stroke-opacity="0.4"
-                stroke-width="2"
-                stroke-dasharray="8 8"
-              />
-              <!-- Leveled dry-film reference plane -->
-              <line x1="120" y1="774" x2="1800" y2="774" stroke="#f2f4f7" stroke-opacity="0.6" stroke-width="1.8" stroke-dasharray="14 8" />
-            </svg>
+          <div class="plane z-mid" data-depth="1.75" data-anchor="bottom">
+            <img src="./showcase/s4-mid.webp" alt="" class="plate-img" />
           </div>
 
-          <div class="plane z-near" data-depth="2.6">
-            <svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" class="plate-svg" aria-hidden="true">
-              <path d="M 0 960 L 1920 960 L 1920 1080 L 0 1080 Z" fill="#090c11" fill-opacity="0.88" />
-            </svg>
+          <div class="plane z-near" data-depth="2.55" data-anchor="frame">
+            <img src="./showcase/s0-near.webp" alt="" class="plate-img" />
           </div>
 
           <div class="copy-pocket copy-center" data-copy="4">
             <h2 class="beat-heading" data-i18n="s4Title">毛细驱动的 2D 谱域纳米流平</h2>
             <p class="beat-body" data-i18n="s4Body">
-              采用反射边界 2D DCT-II 谱域求解 Orchard 四阶毛细流平方程，耦合蒸发浓缩黏度与逐趟钉扎效应，在毫秒至秒级尺度上精确预测峰谷差与等效干膜厚度。
+              采用反射边界谱域变换求解四阶毛细流平方程，耦合挥发浓缩黏度与逐趟钉扎效应，在毫秒至秒级尺度上预测峰谷差衰减与等效干膜厚度。
             </p>
             <div class="finale-actions">
               <a href="./index.html" class="cta-primary" data-i18n="s4Launch">启动实时数字孪生</a>
@@ -382,13 +160,16 @@
             </div>
           </div>
         </section>
+
+        <!-- Physical solid carriage spine wipe layer (masks horizontal scene transitions with zero ghosting) -->
+        <div id="carriage-wipe-spine" class="carriage-wipe-spine" aria-hidden="true"></div>
       </div>
     </main>
 
-    <!-- Scroll-height spacer (600vh for smooth 5-scene progression) -->
+    <!-- Scroll-height spacer (620vh for smooth 5-scene progression & rest beats) -->
     <div id="top" class="scroll-spacer" aria-hidden="true"></div>
 
-    <!-- Native <dialog> modal for Physics Equations & Benchmarks -->
+    <!-- Native <dialog> modal for Physics Equations (zero decorative numbering, zero em/en-dashes) -->
     <dialog id="physics-dialog" class="physics-dialog">
       <div class="dialog-head">
         <h3 data-i18n="modalTitle">OpenJetTwin 核心解析方程与验证基准</h3>
@@ -396,16 +177,16 @@
       </div>
       <div class="dialog-body">
         <div class="eq-row">
-          <strong data-i18n="eq1Name">1. 压电声腔半波谐振</strong>
-          <p>t_ac = L_cav / c_eff, Oh = μ / √(ρ γ D), Z = 1 / Oh</p>
+          <strong data-i18n="eq1Name">压电声腔半波谐振与无量纲适印数</strong>
+          <p>t_ac = L_cav / c_eff, Oh = μ / sqrt(ρ γ D), Z = 1 / Oh</p>
         </div>
         <div class="eq-row">
-          <strong data-i18n="eq2Name">2. 气隙阻力与扫描滞后</strong>
-          <p>m dv/dt = −F_drag(Re_d) − F_shear, Δx_lag = V_scan · t_f − Δx_Couette</p>
+          <strong data-i18n="eq2Name">气隙阻力积分与扫描着陆偏置</strong>
+          <p>m dv/dt = -F_drag(Re_d) - F_shear, Δx_lag = V_scan * t_f - Δx_Couette</p>
         </div>
         <div class="eq-row">
-          <strong data-i18n="eq3Name">3. 2D 谱域 Orchard 毛细流平</strong>
-          <p>∂h/∂t = −(γ h_ref³ / 3μ) ∇⁴h, ĥ_k(t) = ĥ_k(0) · exp(−B k⁴ t)</p>
+          <strong data-i18n="eq3Name">反射边界 2D 谱域 Orchard 毛细流平</strong>
+          <p>dh/dt = -(γ h_ref^3 / 3μ) grad^4(h), h_k(t) = h_k(0) * exp(-B k^4 t)</p>
         </div>
       </div>
       <div class="dialog-foot">

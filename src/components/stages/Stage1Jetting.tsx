@@ -6,7 +6,6 @@ import {
   Play,
   SlidersHorizontal,
   Wind,
-  Zap,
 } from 'lucide-react';
 import type {
   CoupledTwinSnapshot,
@@ -70,7 +69,6 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
   const resolvedTheme = isNight ? 'dark' : 'light';
   const { preset, scale1, scale3, scale4, stageWindow, envelope } = snapshot;
 
-  // Keep oscilloscope synced to strobe time + ResizeObserver
   useEffect(() => {
     const canvas = oscCanvasRef.current;
     if (!canvas) return;
@@ -111,7 +109,6 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
     zh,
   ]);
 
-  // Derby Envelope canvas + ResizeObserver
   useEffect(() => {
     const canvas = derbyCanvasRef.current;
     if (!canvas) return;
@@ -132,7 +129,6 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
     return () => ro.disconnect();
   }, [envelope.satellite_free, isNight, resolvedTheme, scale1, zh]);
 
-  // Redraw flight trajectory cleanly when paused or resized
   useEffect(() => {
     const canvas = flightCanvasRef.current;
     if (!canvas) return;
@@ -179,7 +175,6 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
     zh,
   ]);
 
-  // Continuous 60 FPS strobe & flight trajectory animation loop
   useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
@@ -329,24 +324,24 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
   } else if (envelope.is_speed_over_limit) {
     speedHighlight = zh
       ? `超 ${controls.bppMode}bpp 上限 (${envelope.max_scan_speed_mm_s.toFixed(0)} mm/s)`
-      : `> ${controls.bppMode}bpp ceiling (${envelope.max_scan_speed_mm_s.toFixed(0)})`;
+      : `Exceeds ${controls.bppMode}bpp ceiling (${envelope.max_scan_speed_mm_s.toFixed(0)})`;
   }
 
   const regimeText = (() => {
-    if (scale1.meniscusState === 'air_ingestion') return zh ? '吸气断墨' : 'Air Ingestion';
+    if (scale1.meniscusState === 'air_ingestion') return zh ? '吸气断墨' : 'Air ingestion';
     if (scale1.meniscusState === 'flooding') return zh ? '正压溢墨' : 'Flooding';
     if (scale3.status === 'misfire') return zh ? '待机漏喷' : 'Misfire';
     switch (scale1.regime) {
       case 'ideal_jetting':
-        return zh ? '稳态单滴' : 'Ideal Single';
+        return zh ? '稳态单滴' : 'Single drop';
       case 'satellite_breakup':
         return zh ? '伴生卫星滴' : 'Satellites';
       case 'splash_atomization':
-        return zh ? '高We飞溅' : 'Overdrive';
+        return zh ? '高 We 飞溅' : 'Overdrive';
       case 'too_viscous':
-        return zh ? '高黏阻滞' : 'Too Viscous';
+        return zh ? '高黏阻滞' : 'Too viscous';
       case 'insufficient_energy':
-        return zh ? '能量不足' : 'Low Energy';
+        return zh ? '能量不足' : 'Low energy';
     }
   })();
 
@@ -370,49 +365,38 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
-      {/* Left Control Rail (266px) — 5 Stepped Controls + Mini Rheology Row + CTA */}
-      <aside
-        className="w-[266px] shrink-0 h-full flex flex-col justify-between overflow-y-auto ojt-scroll rounded-xl border p-2.5 space-y-2"
-        style={{
-          backgroundColor: 'var(--bg-alt)',
-          borderColor: 'var(--line)',
-        }}
-      >
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="min-w-0">
-              <div className="ojt-eyebrow flex items-center gap-1" style={{ color: 'var(--accent)' }}>
-                <Zap className="h-3 w-3 shrink-0" />
-                <span className="truncate">{zh ? 'PILLAR 01 · 出墨着陆' : 'PILLAR 01 · JET & LAND'}</span>
-              </div>
-              <h2 className="ojt-serif-title text-sm truncate" style={{ color: 'var(--ink)' }}>
-                {zh ? '声腔波形与气动着陆' : 'Acoustics & Standoff Landing'}
-              </h2>
-            </div>
-            <span className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold shrink-0 ${regimePillClass}`}>
-              {scale1.isJetting ? `Z ${scale1.zNumber.toFixed(1)}` : 'NO JET'}
+      {/* Flat Left Control Rail (zero nested card-in-card cages, zero pre-heading eyebrows) */}
+      <aside className="w-[272px] shrink-0 h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-3">
+        <div className="space-y-3">
+          <div
+            className="flex items-center justify-between gap-2 pb-2 border-b"
+            style={{ borderColor: 'var(--line)' }}
+          >
+            <h2 className="ojt-serif-title truncate" style={{ color: 'var(--ink)' }}>
+              {zh ? '声腔波形与气动着陆' : 'Acoustics & Standoff Flight'}
+            </h2>
+            <span className={`px-2 py-0.5 font-semibold shrink-0 ${regimePillClass}`}>
+              {scale1.isJetting ? `Z ${scale1.zNumber.toFixed(1)}` : zh ? '未出墨' : 'No jet'}
             </span>
           </div>
 
-          <div className="ojt-card ojt-dock-accent-teal p-2.5 space-y-2">
-            {/* 1. Drive Voltage V */}
-            <StepperControl
-              label={zh ? '驱动电压' : 'Drive Voltage'}
-              symbol="V"
-              value={controls.driveVoltageV}
-              min={minV}
-              max={maxV}
-              step={0.5}
-              unit="V"
-              precision={1}
-              highlight={voltageHighlight}
-              highlightTone={scale1.voltageClamped ? 'alert' : 'sand'}
-              onChange={(next) => onChangeControls({ driveVoltageV: next })}
-            />
+          <StepperControl
+            label={zh ? '驱动电压' : 'Drive voltage'}
+            symbol="V"
+            value={controls.driveVoltageV}
+            min={minV}
+            max={maxV}
+            step={0.5}
+            unit="V"
+            precision={1}
+            highlight={voltageHighlight}
+            highlightTone={scale1.voltageClamped ? 'alert' : 'sand'}
+            onChange={(next) => onChangeControls({ driveVoltageV: next })}
+          />
 
-            {/* 2. Pulse Width t_p + t_ac snap chip */}
+          <div className="pt-2.5 border-t" style={{ borderColor: 'var(--line)' }}>
             <StepperControl
-              label={zh ? '主脉冲宽度' : 'Pulse Width'}
+              label={zh ? '主脉冲宽度' : 'Pulse width'}
               symbol="t_p"
               value={controls.pulseWidthNs}
               min={minPw}
@@ -428,81 +412,70 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
                       pulseWidthNs: clampStepperValue(scale1.acousticTransitNs, minPw, maxPw, 0),
                     })
                   }
-                  className="ojt-pill-accent px-1 py-0.2 font-mono text-[9.5px] font-semibold hover:opacity-85 transition"
-                  title={zh ? '一键锁定至半波谐振脉宽 t_ac' : 'Snap to half-wave resonance t_ac'}
+                  className="ojt-pill-accent px-1.5 py-0.5 text-[11.5px] font-semibold cursor-pointer"
+                  title={zh ? '一键锁定至半波谐振脉宽' : 'Snap to half-wave resonance transit time'}
                 >
                   t_ac={scale1.acousticTransitNs.toFixed(0)}
                 </button>
               }
               onChange={(next) => onChangeControls({ pulseWidthNs: next })}
             />
+          </div>
 
-            {/* 3. Grayscale dpd chips + inline Δt_sub when dpd > 1 */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-medium" style={{ color: 'var(--ink)' }}>
-                  {zh ? '灰阶连打' : 'Grayscale'}{' '}
-                  <span className="font-mono text-[10px]" style={{ color: 'var(--muted)' }}>
-                    (dpd)
-                  </span>
+          {/* Connected segmented Grayscale dpd toggle */}
+          <div className="pt-2.5 border-t space-y-1.5" style={{ borderColor: 'var(--line)' }}>
+            <div className="flex items-center justify-between text-[12.5px]">
+              <span className="font-medium" style={{ color: 'var(--ink)' }}>
+                {zh ? '灰阶连打' : 'Grayscale drops'}{' '}
+                <span className="ojt-tabular text-[12px]" style={{ color: 'var(--muted)' }}>
+                  (dpd)
                 </span>
-                <span className="font-mono text-[10.5px] font-semibold" style={{ color: 'var(--accent)' }}>
-                  {controls.dpd}× → {scale1.idealCoalescedVolumePl.toFixed(2)} pL
-                </span>
-              </div>
-              <div className="grid grid-cols-6 gap-1">
-                {DPD_LEVELS.map((level) => {
-                  const active = controls.dpd === level;
-                  return (
-                    <button
-                      key={level}
-                      type="button"
-                      onClick={() =>
-                        onChangeControls({
-                          dpd: level,
-                          ...(level > 3 && controls.bppMode < 4 ? { bppMode: 4 } : {}),
-                        })
-                      }
-                      className="py-0.5 rounded font-mono text-[11px] font-semibold border transition"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--accent)',
-                              borderColor: 'var(--accent)',
-                              color: 'var(--accent-ink)',
-                            }
-                          : {
-                              backgroundColor: 'var(--surface-subtle)',
-                              borderColor: 'var(--line)',
-                              color: 'var(--ink-secondary)',
-                            }
-                      }
-                    >
-                      {level}
-                    </button>
-                  );
-                })}
-              </div>
-              {controls.dpd > 1 && (
-                <div className="pt-0.5">
-                  <StepperControl
-                    label={zh ? '子脉冲间隔' : 'Sub-Pulse'}
-                    symbol="Δt_sub"
-                    value={controls.subpulsePeriodNs}
-                    min={280}
-                    max={960}
-                    step={20}
-                    unit="ns"
-                    precision={0}
-                    onChange={(next) => onChangeControls({ subpulsePeriodNs: next })}
-                  />
-                </div>
-              )}
+              </span>
+              <span className="ojt-tabular font-semibold text-[12.5px]" style={{ color: 'var(--accent)' }}>
+                {controls.dpd}× · {scale1.idealCoalescedVolumePl.toFixed(2)} pL
+              </span>
             </div>
+            <div className="ojt-segmented w-full" role="group" aria-label="Grayscale drops per pixel">
+              {DPD_LEVELS.map((level) => {
+                const active = controls.dpd === level;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      onChangeControls({
+                        dpd: level,
+                        ...(level > 3 && controls.bppMode < 4 ? { bppMode: 4 } : {}),
+                      })
+                    }
+                    className={`ojt-seg-btn ${active ? 'is-active' : ''}`}
+                  >
+                    {level}
+                  </button>
+                );
+              })}
+            </div>
+            {controls.dpd > 1 && (
+              <div className="pt-1">
+                <StepperControl
+                  label={zh ? '子脉冲间隔' : 'Sub-pulse period'}
+                  symbol="Δt_sub"
+                  value={controls.subpulsePeriodNs}
+                  min={280}
+                  max={960}
+                  step={20}
+                  unit="ns"
+                  precision={0}
+                  onChange={(next) => onChangeControls({ subpulsePeriodNs: next })}
+                />
+              </div>
+            )}
+          </div>
 
-            {/* 4. Standoff Height H_0 */}
+          <div className="pt-2.5 border-t" style={{ borderColor: 'var(--line)' }}>
             <StepperControl
-              label={zh ? '工作距高度' : 'Standoff Gap'}
+              label={zh ? '工作距高度' : 'Standoff gap'}
               symbol="H₀"
               value={controls.baseStandoffMm}
               min={0.5}
@@ -518,10 +491,11 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
               ]}
               onChange={(next) => onChangeControls({ baseStandoffMm: next })}
             />
+          </div>
 
-            {/* 5. Scan Speed V_scan */}
+          <div className="pt-2.5 border-t" style={{ borderColor: 'var(--line)' }}>
             <StepperControl
-              label={zh ? '扫描速度' : 'Scan Speed'}
+              label={zh ? '扫描速度' : 'Scan speed'}
               symbol="V_scan"
               value={controls.scanSpeedMmS}
               min={20}
@@ -538,93 +512,76 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
               ]}
               onChange={(next) => onChangeControls({ scanSpeedMmS: next })}
             />
+          </div>
 
-            {/* Compact 2-Column Ink Rheology Mini-Steppers (μ & γ) */}
-            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
-              <div className="ojt-subcard px-1.5 py-1 space-y-0.5">
-                <div className="flex items-center justify-between text-[10px] font-mono">
-                  <span style={{ color: 'var(--muted)' }}>μ (mPa·s)</span>
-                  <strong style={{ color: 'var(--ink)' }}>{controls.viscosityMpaS.toFixed(1)}</strong>
-                </div>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    aria-label={zh ? '减小黏度' : 'Decrease viscosity'}
-                    onClick={() =>
-                      onChangeControls({
-                        viscosityMpaS: stepStepperValue(controls.viscosityMpaS, -0.5, 1.5, 15.0, 1),
-                      })
-                    }
-                    className="h-4 rounded border font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line-strong)',
-                      color: 'var(--ink-secondary)',
-                    }}
-                  >
-                    −0.5
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={zh ? '增大黏度' : 'Increase viscosity'}
-                    onClick={() =>
-                      onChangeControls({
-                        viscosityMpaS: stepStepperValue(controls.viscosityMpaS, 0.5, 1.5, 15.0, 1),
-                      })
-                    }
-                    className="h-4 rounded border font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line-strong)',
-                      color: 'var(--ink-secondary)',
-                    }}
-                  >
-                    +0.5
-                  </button>
-                </div>
+          {/* Ink rheology compact 2-column row */}
+          <div
+            className="pt-2.5 border-t grid grid-cols-2 gap-2"
+            style={{ borderColor: 'var(--line)' }}
+          >
+            <div className="ojt-subcard p-2 space-y-1">
+              <div className="flex items-center justify-between text-[12px] ojt-tabular">
+                <span style={{ color: 'var(--muted)' }}>μ (mPa·s)</span>
+                <strong style={{ color: 'var(--ink)' }}>{controls.viscosityMpaS.toFixed(1)}</strong>
               </div>
+              <div className="ojt-segmented w-full">
+                <button
+                  type="button"
+                  aria-label={zh ? '减小黏度' : 'Decrease viscosity'}
+                  onClick={() =>
+                    onChangeControls({
+                      viscosityMpaS: stepStepperValue(controls.viscosityMpaS, -0.5, 1.5, 15.0, 1),
+                    })
+                  }
+                  className="ojt-seg-btn !min-h-[22px] !px-1"
+                >
+                  -0.5
+                </button>
+                <button
+                  type="button"
+                  aria-label={zh ? '增大黏度' : 'Increase viscosity'}
+                  onClick={() =>
+                    onChangeControls({
+                      viscosityMpaS: stepStepperValue(controls.viscosityMpaS, 0.5, 1.5, 15.0, 1),
+                    })
+                  }
+                  className="ojt-seg-btn !min-h-[22px] !px-1"
+                >
+                  +0.5
+                </button>
+              </div>
+            </div>
 
-              <div className="ojt-subcard px-1.5 py-1 space-y-0.5">
-                <div className="flex items-center justify-between text-[10px] font-mono">
-                  <span style={{ color: 'var(--muted)' }}>γ (mN/m)</span>
-                  <strong style={{ color: 'var(--ink)' }}>{controls.surfaceTensionMnM.toFixed(0)}</strong>
-                </div>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    aria-label={zh ? '减小表面张力' : 'Decrease surface tension'}
-                    onClick={() =>
-                      onChangeControls({
-                        surfaceTensionMnM: stepStepperValue(controls.surfaceTensionMnM, -1, 22, 45, 1),
-                      })
-                    }
-                    className="h-4 rounded border font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line-strong)',
-                      color: 'var(--ink-secondary)',
-                    }}
-                  >
-                    −1
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={zh ? '增大表面张力' : 'Increase surface tension'}
-                    onClick={() =>
-                      onChangeControls({
-                        surfaceTensionMnM: stepStepperValue(controls.surfaceTensionMnM, 1, 22, 45, 1),
-                      })
-                    }
-                    className="h-4 rounded border font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line-strong)',
-                      color: 'var(--ink-secondary)',
-                    }}
-                  >
-                    +1
-                  </button>
-                </div>
+            <div className="ojt-subcard p-2 space-y-1">
+              <div className="flex items-center justify-between text-[12px] ojt-tabular">
+                <span style={{ color: 'var(--muted)' }}>γ (mN/m)</span>
+                <strong style={{ color: 'var(--ink)' }}>{controls.surfaceTensionMnM.toFixed(0)}</strong>
+              </div>
+              <div className="ojt-segmented w-full">
+                <button
+                  type="button"
+                  aria-label={zh ? '减小表面张力' : 'Decrease surface tension'}
+                  onClick={() =>
+                    onChangeControls({
+                      surfaceTensionMnM: stepStepperValue(controls.surfaceTensionMnM, -1, 22, 45, 1),
+                    })
+                  }
+                  className="ojt-seg-btn !min-h-[22px] !px-1"
+                >
+                  -1
+                </button>
+                <button
+                  type="button"
+                  aria-label={zh ? '增大表面张力' : 'Increase surface tension'}
+                  onClick={() =>
+                    onChangeControls({
+                      surfaceTensionMnM: stepStepperValue(controls.surfaceTensionMnM, 1, 22, 45, 1),
+                    })
+                  }
+                  className="ojt-seg-btn !min-h-[22px] !px-1"
+                >
+                  +1
+                </button>
               </div>
             </div>
           </div>
@@ -632,15 +589,15 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
           <button
             type="button"
             onClick={() => onOpenDrawerSection('fluidics')}
-            className="w-full ojt-subcard px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[10.5px] font-medium hover:opacity-90 transition"
+            className="w-full ojt-subcard px-2.5 py-2 flex items-center justify-between gap-1.5 text-[12px] font-medium cursor-pointer"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            <span className="inline-flex items-center gap-1 font-mono truncate">
-              <SlidersHorizontal className="h-3 w-3 shrink-0" style={{ color: 'var(--sage)' }} />
-              <span>P_men {controls.meniscusPressureMbar.toFixed(1)}mbar</span>
+            <span className="inline-flex items-center gap-1.5 ojt-tabular truncate">
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--sage)' }} />
+              <span>P_men {controls.meniscusPressureMbar.toFixed(1)} mbar</span>
             </span>
             <span className="font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
-              {zh ? '调流道/负压 →' : 'Fluidics →'}
+              {zh ? '流道与负压' : 'Fluidics'}
             </span>
           </button>
         </div>
@@ -648,63 +605,52 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
         <button
           type="button"
           onClick={onNextStage}
-          className="ojt-btn ojt-btn-primary w-full py-2 text-xs font-semibold justify-between px-3 shrink-0"
+          className="ojt-btn ojt-btn-primary w-full py-2 font-semibold justify-between px-3 shrink-0"
         >
-          <span>{zh ? '下一步：打印方案' : 'Next: Print Plan'}</span>
+          <span>{zh ? '下一步：打印方案' : 'Next: Print plan'}</span>
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
       </aside>
 
-      {/* Hero Workspace: 2x2 One-Screen Layout */}
+      {/* Main 2x2 Workspace */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
-        {/* Top Row (52%): 5-Phase Waveform Oscilloscope + Meniscus Strobe */}
         <div className="flex-[52] min-h-0 grid grid-cols-12 gap-2">
           <section className="col-span-7 min-h-0 ojt-card flex flex-col overflow-hidden">
             <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Activity className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                <span className="ojt-eyebrow truncate">
-                  {zh ? (
-                    <>
-                      五段式压电波形 <span className="normal-case">V(t)</span> 与声腔压力{' '}
-                      <span className="normal-case">p(t)</span>
-                    </>
-                  ) : (
-                    <>
-                      5-PHASE WAVEFORM <span className="normal-case">V(t)</span> &amp; CAVITY{' '}
-                      <span className="normal-case">p(t)</span>
-                    </>
-                  )}
-                </span>
+                <h3 className="ojt-panel-title truncate">
+                  {zh ? '五段式压电波形 V(t) 与声腔压力 p(t)' : 'Five-phase drive waveform V(t) and cavity pressure p(t)'}
+                </h3>
               </div>
-              <div className="flex items-center gap-1 text-[10px] font-mono shrink-0">
+              <div className="ojt-segmented shrink-0">
                 <button
                   type="button"
                   onClick={() => jumpToUs(scale1.waveformPhases.dwellEndUs + 0.15)}
-                  className="ojt-btn !px-1.5 !py-0.5 !text-[9.5px]"
+                  className="ojt-seg-btn !min-h-[22px] !px-2 !text-[11.5px]"
                 >
                   {zh ? '推墨' : 'Push'}
                 </button>
                 <button
                   type="button"
                   onClick={() => jumpToUs(scale1.strobeKinematics.meniscusRetractUs)}
-                  className="ojt-btn !px-1.5 !py-0.5 !text-[9.5px]"
+                  className="ojt-seg-btn !min-h-[22px] !px-2 !text-[11.5px]"
                 >
-                  Ret {scale1.strobeKinematics.meniscusRetractUs.toFixed(1)}µs
+                  Ret {scale1.strobeKinematics.meniscusRetractUs.toFixed(1)} µs
                 </button>
                 <button
                   type="button"
                   onClick={() => jumpToUs(scale1.strobeKinematics.pinchOffUs)}
-                  className="ojt-btn !px-1.5 !py-0.5 !text-[9.5px]"
+                  className="ojt-seg-btn !min-h-[22px] !px-2 !text-[11.5px]"
                 >
-                  Pinch {scale1.strobeKinematics.pinchOffUs.toFixed(1)}µs
+                  Pinch {scale1.strobeKinematics.pinchOffUs.toFixed(1)} µs
                 </button>
                 <button
                   type="button"
                   onClick={() => jumpToUs(scale1.strobeKinematics.coalesceUs)}
-                  className="ojt-btn !px-1.5 !py-0.5 !text-[9.5px]"
+                  className="ojt-seg-btn !min-h-[22px] !px-2 !text-[11.5px]"
                 >
-                  Coal {scale1.strobeKinematics.coalesceUs.toFixed(1)}µs
+                  Coal {scale1.strobeKinematics.coalesceUs.toFixed(1)} µs
                 </button>
               </div>
             </div>
@@ -732,10 +678,10 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
 
           <section className="col-span-5 min-h-0 ojt-card flex flex-col overflow-hidden">
             <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
-              <span className="ojt-eyebrow truncate">
-                {zh ? '喷孔弯月面拉丝与断裂频闪' : 'MENISCUS & LIGAMENT STROBE'}
-              </span>
-              <span className="ojt-pill-accent px-1.5 py-0.5 text-[10px] font-semibold shrink-0">
+              <h3 className="ojt-panel-title truncate">
+                {zh ? '喷孔弯月面拉丝与断裂频闪' : 'Meniscus and ligament pinch-off strobe'}
+              </h3>
+              <span className="ojt-pill-accent px-2 py-0.5 font-semibold shrink-0">
                 {phaseLabel}
               </span>
             </div>
@@ -743,7 +689,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
             <canvas ref={strobeCanvasRef} className="w-full flex-1 min-h-0" />
 
             <div
-              className="shrink-0 border-t px-2.5 py-1.5 flex items-center gap-1.5 text-[10.5px]"
+              className="shrink-0 border-t px-2.5 py-1.5 flex items-center gap-2 text-[12px]"
               style={{
                 backgroundColor: 'var(--surface-subtle)',
                 borderColor: 'var(--line)',
@@ -752,7 +698,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
               <button
                 type="button"
                 onClick={() => setPlaying((p) => !p)}
-                className="ojt-btn !px-1.5 !py-0.5"
+                className="ojt-btn !px-2 !py-1"
                 aria-label={playing ? (zh ? '暂停频闪' : 'Pause strobe') : zh ? '播放频闪' : 'Play strobe'}
               >
                 {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
@@ -760,7 +706,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
               <button
                 type="button"
                 onClick={() => setSlowMo((s) => !s)}
-                className={`ojt-btn !px-1.5 !py-0.5 font-mono !text-[9.5px] ${slowMo ? 'ojt-btn-primary' : ''}`}
+                className={`ojt-btn !px-2 !py-1 ojt-tabular ${slowMo ? 'ojt-btn-primary' : ''}`}
                 title={zh ? '切换慢速微距观测' : 'Toggle slow-motion playback'}
               >
                 {slowMo ? '0.3×' : '1.0×'}
@@ -780,38 +726,31 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
                 onChange={(e) => jumpToUs(Number(e.target.value))}
                 className="ojt-slider flex-1 min-w-0"
               />
-              <span className="font-mono ojt-tabular font-semibold text-[11px] w-12 text-right shrink-0" style={{ color: 'var(--accent)' }}>
-                {strobeUs.toFixed(1)}µs
+              <span className="ojt-tabular font-semibold text-[12px] w-14 text-right shrink-0" style={{ color: 'var(--accent)' }}>
+                {strobeUs.toFixed(1)} µs
               </span>
             </div>
           </section>
         </div>
 
-        {/* Bottom Row (48%): Flight & Standoff H0 Landing + Derby Window & 4-KPI Ribbon */}
         <div className="flex-[48] min-h-0 grid grid-cols-12 gap-2">
           <section className="col-span-7 min-h-0 ojt-card flex flex-col overflow-hidden">
             <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Wind className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--sage)' }} />
-                <span className="ojt-eyebrow truncate">
-                  {zh ? (
-                    <>
-                      工作距 <span className="normal-case">H₀={controls.baseStandoffMm.toFixed(2)} mm</span> 气动飞行与偏置着陆
-                    </>
-                  ) : (
-                    <>
-                      STANDOFF <span className="normal-case">H₀={controls.baseStandoffMm.toFixed(2)} mm</span> AERO FLIGHT &amp; LANDING
-                    </>
-                  )}
-                </span>
+                <h3 className="ojt-panel-title truncate">
+                  {zh
+                    ? `工作距 H₀=${controls.baseStandoffMm.toFixed(2)} mm 气动飞行与着陆`
+                    : `Standoff H₀=${controls.baseStandoffMm.toFixed(2)} mm aerodynamic flight`}
+                </h3>
               </div>
-              <div className="flex items-center gap-1.5 text-[10px] font-mono shrink-0">
-                <span className="ojt-pill-sage px-1.5 py-0.2">
-                  V_scan {controls.scanSpeedMmS} mm/s
+              <div className="flex items-center gap-1.5 ojt-tabular shrink-0">
+                <span className="ojt-pill-sage px-2 py-0.5">
+                  {controls.scanSpeedMmS} mm/s
                 </span>
                 {scale1.hasSatellite && (
-                  <span className="ojt-pill-sand px-1.5 py-0.2">
-                    {zh ? '卫星轨迹' : 'Sat Path'}
+                  <span className="ojt-pill-sand px-2 py-0.5">
+                    {zh ? '卫星轨迹' : 'Satellite path'}
                   </span>
                 )}
               </div>
@@ -821,66 +760,69 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
 
           <div className="col-span-5 min-h-0 flex flex-col gap-2">
             <section className="flex-1 min-h-0 ojt-card flex flex-col overflow-hidden">
-              <div className="ojt-viewport-head shrink-0 flex items-center justify-between px-3 py-1">
-                <span className="ojt-eyebrow truncate">
-                  DERBY <span className="normal-case">(Re, We, Z)</span> {zh ? '适印窗口' : 'WINDOW'}
-                </span>
-                <span className={`px-1.5 py-0.2 text-[9.5px] font-semibold shrink-0 ${regimePillClass}`}>
+              <div className="ojt-viewport-head shrink-0 flex items-center justify-between px-3 py-1.5">
+                <h3 className="ojt-panel-title truncate">
+                  {zh ? 'Derby (Re, We, Z) 适印窗口' : 'Derby (Re, We, Z) printability window'}
+                </h3>
+                <span className={`px-2 py-0.5 font-semibold shrink-0 ${regimePillClass}`}>
                   {regimeText} · Oh={scale1.ohnesorge.toFixed(2)}
                 </span>
               </div>
               <canvas ref={derbyCanvasRef} className="w-full flex-1 min-h-0" />
             </section>
 
-            {/* Slim 4-KPI Ribbon */}
-            <div className="shrink-0 grid grid-cols-4 gap-1.5 ojt-tabular">
-              <div className="ojt-card px-2 py-1.5">
-                <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
-                  {zh ? '合滴体积 V_drop' : 'V_drop'}
+            {/* Single flat 1px hairline-divided 4-column telemetry strip */}
+            <div
+              className="ojt-kpi-strip shrink-0 grid grid-cols-4 divide-x ojt-tabular"
+              style={{ borderColor: 'var(--line)' }}
+            >
+              <div className="px-2.5 py-1.5" style={{ borderColor: 'var(--line)' }}>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
+                  {zh ? '合滴体积' : 'Drop volume'}
                 </div>
-                <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--ink)' }}>
-                  {scale1.idealCoalescedVolumePl.toFixed(2)} <span className="text-[9.5px] font-normal">pL</span>
+                <div className="text-[13px] font-bold truncate" style={{ color: 'var(--ink)' }}>
+                  {scale1.idealCoalescedVolumePl.toFixed(2)} <span className="text-[11.5px] font-normal">pL</span>
                 </div>
-                <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
                   Z={scale1.zNumber.toFixed(1)} · We={scale1.weber.toFixed(0)}
                 </div>
               </div>
 
-              <div className="ojt-card px-2 py-1.5">
-                <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
-                  {zh ? '着陆末速 v_imp' : 'Impact v_imp'}
+              <div className="px-2.5 py-1.5" style={{ borderColor: 'var(--line)' }}>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
+                  {zh ? '着陆末速' : 'Impact speed'}
                 </div>
-                <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--accent)' }}>
-                  {scale4.impactVelocityMS.toFixed(2)} <span className="text-[9.5px] font-normal">m/s</span>
+                <div className="text-[13px] font-bold truncate" style={{ color: 'var(--accent)' }}>
+                  {scale4.impactVelocityMS.toFixed(2)} <span className="text-[11.5px] font-normal">m/s</span>
                 </div>
-                <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
-                  v_jet {scale1.initialVelocityMS.toFixed(1)} m/s
-                </div>
-              </div>
-
-              <div className="ojt-card px-2 py-1.5">
-                <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
-                  {zh ? '飞行时间 t_f' : 'Flight t_f'}
-                </div>
-                <div className="font-mono text-xs font-bold truncate" style={{ color: 'var(--sage)' }}>
-                  {scale4.nominalFlightTimeUs.toFixed(0)} <span className="text-[9.5px] font-normal">µs</span>
-                </div>
-                <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
-                  H₀={controls.baseStandoffMm.toFixed(2)} mm
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
+                  v₀ {scale1.initialVelocityMS.toFixed(1)} m/s
                 </div>
               </div>
 
-              <div className="ojt-card px-2 py-1.5">
-                <div className="text-[9.5px] truncate" style={{ color: 'var(--muted)' }}>
-                  {zh ? '着陆偏移 Δx' : 'Lag Δx_lag'}
+              <div className="px-2.5 py-1.5" style={{ borderColor: 'var(--line)' }}>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
+                  {zh ? '飞行时间' : 'Flight time'}
+                </div>
+                <div className="text-[13px] font-bold truncate" style={{ color: 'var(--sage)' }}>
+                  {scale4.nominalFlightTimeUs.toFixed(0)} <span className="text-[11.5px] font-normal">µs</span>
+                </div>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
+                  H₀ {controls.baseStandoffMm.toFixed(2)} mm
+                </div>
+              </div>
+
+              <div className="px-2.5 py-1.5" style={{ borderColor: 'var(--line)' }}>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
+                  {zh ? '着陆偏移' : 'Aero lag'}
                 </div>
                 <div
-                  className="font-mono text-xs font-bold truncate"
+                  className="text-[13px] font-bold truncate"
                   style={{ color: netLagUm > 45 ? 'var(--sand)' : 'var(--ink)' }}
                 >
-                  {netLagUm.toFixed(1)} <span className="text-[9.5px] font-normal">µm</span>
+                  {netLagUm.toFixed(1)} <span className="text-[11.5px] font-normal">µm</span>
                 </div>
-                <div className="text-[9.5px] font-mono truncate" style={{ color: 'var(--muted)' }}>
+                <div className="text-[11.5px] truncate" style={{ color: 'var(--muted)' }}>
                   {scale1.hasSatellite
                     ? `${zh ? '卫星' : 'Sat'} ${((scale1.satelliteVolumePl / Math.max(0.1, scale1.idealCoalescedVolumePl)) * 100).toFixed(0)}%`
                     : zh

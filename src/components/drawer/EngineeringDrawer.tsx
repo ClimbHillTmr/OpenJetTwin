@@ -397,13 +397,13 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
           }}
         >
           <div className="min-w-0">
-            <div className="ojt-eyebrow">
-              {zh ? '辅助工程参数、标定与合规抽屉' : 'AUXILIARY ENGINEERING & CALIBRATION'}
-            </div>
-            <div className="text-xs font-semibold mt-0.5" style={{ color: 'var(--ink)' }}>
+            <h2 className="ojt-serif-title" style={{ color: 'var(--ink)' }}>
+              {zh ? '工程辅控与逆向标定' : 'Engineering & Inverse Calibration'}
+            </h2>
+            <div className="text-[12px] mt-0.5" style={{ color: 'var(--muted)' }}>
               {zh
                 ? '斜坡运动学 · 负压水力 · 偏航对齐 · 逆向标定 · Schema'
-                : 'Stage Ramp · Fluidics · Alignment · Metrology · Schema'}
+                : 'Stage ramp · Fluidics · Alignment · Metrology · Schema'}
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">

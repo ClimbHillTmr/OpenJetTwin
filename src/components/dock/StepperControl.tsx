@@ -59,46 +59,44 @@ export const StepperControl: React.FC<StepperControlProps> = ({
   const formatted = valueDisplay ?? `${safeVal.toFixed(precision)}${unit ? ` ${unit}` : ''}`;
 
   return (
-    <div className="space-y-1">
-      {/* Row 1: Label + optional rightExtra + monospace SI readout */}
-      <div className="flex items-center justify-between gap-1.5 text-[11px] leading-tight">
+    <div className="space-y-1.5">
+      {/* Row 1: Sentence-case label + tabular-nums SI readout */}
+      <div className="flex items-center justify-between gap-1.5 text-[12.5px] leading-tight">
         <span className="font-medium truncate" style={{ color: 'var(--ink)' }}>
           {label}
           {symbol && (
-            <span className="font-mono text-[10px] ml-1" style={{ color: 'var(--muted)' }}>
+            <span className="ojt-tabular text-[12px] ml-1" style={{ color: 'var(--muted)' }}>
               ({symbol})
             </span>
           )}
         </span>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {rightExtra}
           <span
-            className="font-mono ojt-tabular font-semibold px-1.5 py-0.2 rounded text-[11px]"
-            style={{
-              color: 'var(--accent)',
-              backgroundColor: 'var(--surface-subtle)',
-            }}
+            className="ojt-tabular font-semibold text-[12.5px]"
+            style={{ color: 'var(--accent)' }}
           >
             {formatted}
           </span>
         </div>
       </div>
 
-      {/* Row 2: [-] + slim range slider + [+] */}
-      <div className="flex items-center gap-1.5 h-5">
+      {/* Row 2: [-] + precision range slider + [+] */}
+      <div className="flex items-center gap-1.5 h-6">
         <button
           type="button"
           disabled={atMin}
           onClick={() => onChange(stepStepperValue(safeVal, -step, min, max, precision))}
           aria-label={`Decrease ${ariaLabel ?? label}`}
-          className="w-5 h-5 shrink-0 rounded border flex items-center justify-center font-mono text-xs font-bold transition disabled:opacity-35 disabled:cursor-not-allowed"
+          className="w-6 h-6 shrink-0 rounded border flex items-center justify-center ojt-tabular text-xs font-semibold disabled:opacity-35 disabled:cursor-not-allowed"
           style={{
             backgroundColor: 'var(--surface)',
-            borderColor: 'var(--line-strong)',
+            borderColor: 'var(--line)',
             color: 'var(--ink-secondary)',
+            transition: 'border-color 150ms var(--ease-out), color 150ms var(--ease-out)',
           }}
         >
-          −
+          -
         </button>
 
         <input
@@ -121,20 +119,21 @@ export const StepperControl: React.FC<StepperControlProps> = ({
           disabled={atMax}
           onClick={() => onChange(stepStepperValue(safeVal, +step, min, max, precision))}
           aria-label={`Increase ${ariaLabel ?? label}`}
-          className="w-5 h-5 shrink-0 rounded border flex items-center justify-center font-mono text-xs font-bold transition disabled:opacity-35 disabled:cursor-not-allowed"
+          className="w-6 h-6 shrink-0 rounded border flex items-center justify-center ojt-tabular text-xs font-semibold disabled:opacity-35 disabled:cursor-not-allowed"
           style={{
             backgroundColor: 'var(--surface)',
-            borderColor: 'var(--line-strong)',
+            borderColor: 'var(--line)',
             color: 'var(--ink-secondary)',
+            transition: 'border-color 150ms var(--ease-out), color 150ms var(--ease-out)',
           }}
         >
           +
         </button>
       </div>
 
-      {/* Optional Row 3: Quick-select preset chips */}
+      {/* Optional Row 3: Connected segmented quick-select bar (replaces scattered micro-chips) */}
       {chips && chips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="ojt-segmented w-full">
           {chips.map((chip) => {
             const isActive =
               chip.active !== undefined
@@ -145,25 +144,13 @@ export const StepperControl: React.FC<StepperControlProps> = ({
                 key={chip.label}
                 type="button"
                 disabled={disabled}
+                aria-pressed={isActive}
                 title={chip.title}
                 onClick={() => {
                   if (chip.onSelect) chip.onSelect();
                   else onChange(clampStepperValue(chip.value, min, max, precision));
                 }}
-                className="px-1.5 py-0.5 rounded font-mono text-[9.5px] font-semibold border transition leading-none"
-                style={
-                  isActive
-                    ? {
-                        backgroundColor: 'var(--accent)',
-                        borderColor: 'var(--accent)',
-                        color: 'var(--accent-ink)',
-                      }
-                    : {
-                        backgroundColor: 'var(--surface-subtle)',
-                        borderColor: 'var(--line)',
-                        color: 'var(--ink-secondary)',
-                      }
-                }
+                className={`ojt-seg-btn !min-h-[22px] !px-1 !text-[11.5px] ${isActive ? 'is-active' : ''}`}
               >
                 {chip.label}
               </button>
@@ -174,26 +161,14 @@ export const StepperControl: React.FC<StepperControlProps> = ({
 
       {highlight && (
         <div
-          className="text-[10px] leading-tight rounded px-1.5 py-0.5 border truncate"
+          className="text-[12px] leading-tight rounded px-2 py-1 truncate"
           title={highlight}
           style={
             highlightTone === 'sage'
-              ? {
-                  color: 'var(--sage)',
-                  backgroundColor: 'var(--sage-soft)',
-                  borderColor: 'var(--sage-border)',
-                }
+              ? { color: 'var(--sage)', backgroundColor: 'var(--sage-soft)' }
               : highlightTone === 'sand'
-                ? {
-                    color: 'var(--sand)',
-                    backgroundColor: 'var(--sand-soft)',
-                    borderColor: 'var(--sand-border)',
-                  }
-                : {
-                    color: 'var(--alert)',
-                    backgroundColor: 'var(--alert-soft)',
-                    borderColor: 'var(--alert-border)',
-                  }
+                ? { color: 'var(--sand)', backgroundColor: 'var(--sand-soft)' }
+                : { color: 'var(--alert)', backgroundColor: 'var(--alert-soft)' }
           }
         >
           {highlight}

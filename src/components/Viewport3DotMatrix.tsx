@@ -107,40 +107,24 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
 
   return (
     <section className="ojt-card flex-1 min-h-0 flex flex-col overflow-hidden">
-      <div className="ojt-viewport-head flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <span className="ojt-pill-accent font-mono text-[10.5px] font-bold px-1.5 py-0.5">
-            03
-          </span>
-          <div>
-            <div className="ojt-eyebrow">
-              <span className="normal-case">µm–mm</span> · STAGE RAMP TRACK, YAW SPLIT &amp; FOOTPRINTS
-            </div>
-            <h2 className="text-xs font-semibold mt-0.5" style={{ color: 'var(--ink)' }}>
-              {bmpSummary
-                ? zh
-                  ? `BMP 位图物理落点仿真 (${bmpSummary.fileName})`
-                  : `Simulated .BMP Droplet Realization (${bmpSummary.fileName})`
-                : zh
-                  ? '滑台梯形助跑轨迹、双排偏航奇偶劈裂与基底真实干/湿点阵俯视'
-                  : 'Stage Ramp Trajectory, Dual-Row Yaw Split & Realized Dot-Matrix'}
-            </h2>
-          </div>
-        </div>
+      <div className="ojt-viewport-head flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        <h2 className="ojt-panel-title truncate" style={{ color: 'var(--ink)' }}>
+          {bmpSummary
+            ? zh
+              ? `BMP 位图物理落点仿真 (${bmpSummary.fileName})`
+              : `Simulated .bmp droplet realization (${bmpSummary.fileName})`
+            : zh
+              ? '滑台助跑轨迹、双排偏航劈裂与真实湿斑俯视'
+              : 'Stage ramp trajectory, yaw split, and landed dot-matrix'}
+        </h2>
 
-        <div className="flex flex-wrap items-center gap-1 text-[11px]">
-          <div
-            className="flex items-center rounded-md border p-0.5"
-            style={{
-              backgroundColor: 'var(--surface-subtle)',
-              borderColor: 'var(--line-strong)',
-            }}
-          >
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+          <div className="ojt-segmented">
             {(
               [
-                { id: 'overview', label: zh ? '打印区&助跑' : 'Zone & Ramp', icon: Search },
-                { id: 'edge_loupe', label: zh ? '6× 微距卡尺' : '6× Loupe', icon: ZoomIn },
-                { id: 'moire_heatmap', label: zh ? '莫尔密度' : 'Moiré', icon: Grid },
+                { id: 'overview', label: zh ? '打印区与助跑' : 'Zone & ramp', icon: Search },
+                { id: 'edge_loupe', label: zh ? '6× 微距卡尺' : '6× loupe', icon: ZoomIn },
+                { id: 'moire_heatmap', label: zh ? '莫尔密度' : 'Moire map', icon: Grid },
               ] as const
             ).map((tab) => {
               const active = viewMode === tab.id;
@@ -148,19 +132,9 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
                 <button
                   key={tab.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setViewMode(tab.id)}
-                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition"
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--surface)',
-                          color: 'var(--accent)',
-                          boxShadow: 'var(--shadow-sm)',
-                        }
-                      : {
-                          color: 'var(--muted)',
-                        }
-                  }
+                  className={`ojt-seg-btn !min-h-[24px] !px-2 ${active ? 'is-active' : ''}`}
                 >
                   <tab.icon className="h-3 w-3" />
                   <span>{tab.label}</span>
@@ -180,39 +154,21 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
                   },
                 })
               }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition"
-              style={
-                showBmpUnderlay
-                  ? {
-                      backgroundColor: 'var(--accent-soft)',
-                      borderColor: 'var(--accent-border)',
-                      color: 'var(--accent)',
-                    }
-                  : {
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line)',
-                      color: 'var(--muted)',
-                    }
-              }
+              className={`ojt-btn !px-2 !py-0.5 !text-[12px] ${showBmpUnderlay ? 'ojt-btn-primary' : ''}`}
               title={zh ? '切换半透明 BMP 目标像素参考底图' : 'Toggle translucent BMP reference underlay'}
             >
               <ImageIcon className="h-3 w-3" />
-              <span>{zh ? 'BMP底图' : 'BMP Ref'}</span>
+              <span>{zh ? 'BMP 底图' : 'BMP ref'}</span>
             </button>
           ) : (
             onOpenBmpModal && (
               <button
                 type="button"
                 onClick={onOpenBmpModal}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition"
-                style={{
-                  backgroundColor: 'var(--surface)',
-                  borderColor: 'var(--line-strong)',
-                  color: 'var(--ink-secondary)',
-                }}
+                className="ojt-btn !px-2 !py-0.5 !text-[12px]"
               >
                 <ImageIcon className="h-3 w-3" style={{ color: 'var(--accent)' }} />
-                <span>.BMP</span>
+                <span>.bmp</span>
               </button>
             )
           )}
@@ -221,25 +177,19 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
             <button
               type="button"
               onClick={() => setShowStageTrajectory((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition"
+              className="ojt-btn !px-2 !py-0.5 !text-[12px]"
               style={
                 showStageTrajectory
                   ? {
                       backgroundColor: stageWindow.isConstantVelocityCleared
                         ? 'var(--sage-soft)'
                         : 'var(--alert-soft)',
-                      borderColor: stageWindow.isConstantVelocityCleared
-                        ? 'var(--sage-border)'
-                        : 'var(--alert-border)',
+                      borderColor: 'transparent',
                       color: stageWindow.isConstantVelocityCleared
                         ? 'var(--sage)'
                         : 'var(--alert)',
                     }
-                  : {
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--line)',
-                      color: 'var(--muted)',
-                    }
+                  : undefined
               }
             >
               <Activity className="h-3 w-3" />
@@ -251,18 +201,13 @@ export const Viewport3DotMatrix: React.FC<Viewport3DotMatrixProps> = ({
             <button
               type="button"
               onClick={() => setLoupeColorBy((c) => (c === 'row' ? 'phase' : 'row'))}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition"
-              style={{
-                backgroundColor: 'var(--surface)',
-                borderColor: 'var(--sand-border)',
-                color: 'var(--ink)',
-              }}
+              className="ojt-btn !px-2 !py-0.5 !text-[12px]"
             >
               <Layers className="h-3 w-3" style={{ color: 'var(--sand)' }} />
               <span>
                 {loupeColorBy === 'row'
-                  ? zh ? 'R0/R1双排' : 'R0/R1'
-                  : zh ? 'ABC三相' : 'A/B/C'}
+                  ? zh ? 'R0/R1 双排' : 'R0/R1'
+                  : zh ? 'ABC 三相' : 'A/B/C'}
               </span>
             </button>
           )}

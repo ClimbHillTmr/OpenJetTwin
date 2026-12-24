@@ -81,6 +81,12 @@ export default function App(): React.ReactElement {
   const [lang, setLang] = useState<Language>('zh');
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
     try {
+      if (typeof window !== 'undefined') {
+        const urlTheme = new URLSearchParams(window.location.search).get('theme');
+        if (urlTheme === 'light' || urlTheme === 'dark' || urlTheme === 'auto') {
+          return urlTheme;
+        }
+      }
       const saved = localStorage.getItem('openjettwin-theme-mode');
       if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved;
     } catch {}

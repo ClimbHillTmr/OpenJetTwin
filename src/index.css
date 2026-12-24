@@ -26,7 +26,7 @@
   --sage: #1f6f54;
   --sage-soft: #ebf5f0;
   --sage-border: #b7d9ca;
-  --sand: #9a6324;
+  --sand: #945d1e;
   --sand-soft: #faf3ea;
   --sand-border: #e2c9a6;
   --alert: #b4343b;
@@ -34,17 +34,23 @@
   --alert-border: #e5b7ba;
   --line: #d8dce0;
   --line-strong: #bcc3ca;
-  --header-bg: rgba(255, 255, 255, 0.94);
-  --hud-bg: rgba(255, 255, 255, 0.92);
+  --header-bg: rgba(255, 255, 255, 0.95);
+  --hud-bg: rgba(255, 255, 255, 0.93);
   --backdrop-bg: rgba(11, 13, 17, 0.42);
-  --shadow-sm: 0 1px 2px rgba(17, 17, 17, 0.04);
+  --shadow-sm: 0 1px 2px rgba(17, 17, 17, 0.05);
   --shadow-card: none;
   --shadow-dialog: 0 20px 56px rgba(17, 17, 17, 0.18);
 
-  /* Two-family typography discipline: versatile sans + technical mono */
+  /* DemoLab 2-family typography discipline: versatile sans with tabular numerals + code-only mono */
   --sans: "Inter", "DM Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   --serif: var(--sans);
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Strict 4-step dense-instrument body scale */
+  --text-heading: 0.875rem; /* 14px */
+  --text-body: 0.8125rem;   /* 13px */
+  --text-sm: 0.75rem;       /* 12px */
+  --text-xs: 0.75rem;       /* 12px floor - eliminates sub-12px micro-text */
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   accent-color: var(--accent);
@@ -55,15 +61,15 @@
 
   /* DemoLab Matte Instrument Dark Palette (#0B0D11 ground) */
   --bg: #0b0d11;
-  --bg-alt: #12161d;
-  --surface: #12161d;
+  --bg-alt: #11151c;
+  --surface: #11151c;
   --surface-subtle: #171c25;
   --surface-hover: #1f2632;
   --canvas-bg: #0b0d11;
   --canvas-panel: #10141b;
   --ink: #f2f4f7;
-  --ink-secondary: #c5ccd6;
-  --muted: #8b95a3;
+  --ink-secondary: #c8cfd9;
+  --muted: #939ead;
   --accent: #4cc3d9;
   --accent-hover: #70d3e5;
   --accent-ink: #0b0d11;
@@ -73,18 +79,18 @@
   --sage: #58c096;
   --sage-soft: #132922;
   --sage-border: #255243;
-  --sand: #e0a65c;
+  --sand: #e3ab62;
   --sand-soft: #292116;
   --sand-border: #594426;
-  --alert: #eb7277;
+  --alert: #ee7a7f;
   --alert-soft: #2e181b;
   --alert-border: #633136;
   --line: #232933;
   --line-strong: #343d4b;
-  --header-bg: rgba(11, 13, 17, 0.94);
-  --hud-bg: rgba(18, 22, 29, 0.90);
+  --header-bg: rgba(11, 13, 17, 0.95);
+  --hud-bg: rgba(17, 21, 28, 0.92);
   --backdrop-bg: rgba(4, 6, 9, 0.72);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-card: none;
   --shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
@@ -98,34 +104,46 @@ body {
   background-color: var(--bg);
   color: var(--ink);
   font-family: var(--sans);
+  font-size: var(--text-body);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out);
 }
 
+/* Use tabular numerals on clean sans-serif instead of a 3rd monospace font for UI metrics */
 .font-mono,
 .ojt-tabular {
+  font-family: var(--sans);
   font-variant-numeric: tabular-nums;
 }
 
-/* Sentence-case quiet section label (replaces tracked ALL-CAPS eyebrow kickers) */
-.ojt-eyebrow {
+code,
+pre,
+textarea.ojt-code {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Direct sentence-case viewport & panel headings (no tracked ALL-CAPS eyebrows) */
+.ojt-eyebrow,
+.ojt-panel-title {
   font-family: var(--sans);
-  font-size: 11.5px;
+  font-size: var(--text-body);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   text-transform: none;
-  color: var(--muted);
+  color: var(--ink);
 }
 
 .ojt-serif-title {
   font-family: var(--sans);
+  font-size: var(--text-heading);
   font-weight: 650;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
 }
 
-/* Flat hairline-bounded panel (no drop-shadow card cages) */
+/* Flat hairline-bounded panel */
 .ojt-card {
   background-color: var(--surface);
   border: 1px solid var(--line);
@@ -133,28 +151,74 @@ body {
   transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
 }
 
-.ojt-card:hover {
-  border-color: var(--line-strong);
-}
-
 .ojt-viewport-head {
   background-color: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
-/* Quiet accent hairlines instead of heavy 3px side bars */
-.ojt-dock-accent-teal,
-.ojt-dock-accent-sage,
-.ojt-dock-accent-sand {
-  border-left: 1px solid var(--line);
+/* Flat control rail without nested card-in-card cages */
+.ojt-rail {
+  background-color: var(--bg-alt);
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 
-/* Flat tinted group without nested card-in-card border noise */
 .ojt-subcard {
   background-color: var(--surface-subtle);
-  border: 1px solid transparent;
   border-radius: 6px;
-  transition: border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
+  transition: background-color 160ms var(--ease-out);
+}
+
+/* Connected segmented selection control (replaces separate bordered button clusters) */
+.ojt-segmented {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.ojt-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.ojt-seg-btn:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.ojt-seg-btn[aria-pressed="true"],
+.ojt-seg-btn[aria-selected="true"],
+.ojt-seg-btn.is-active {
+  background-color: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Flat 1px hairline-divided KPI matrix (replaces multi-card KPI clusters) */
+.ojt-kpi-strip {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
 }
 
 .ojt-btn {
@@ -166,9 +230,10 @@ body {
   border: 1px solid var(--line);
   background-color: var(--surface);
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   padding: 5px 10px;
+  cursor: pointer;
   transition:
     background-color 160ms var(--ease-out),
     border-color 160ms var(--ease-out),
@@ -199,37 +264,34 @@ body {
   color: var(--accent-ink);
 }
 
-/* Semantic status indicators (restrained, borderless tint) */
+/* Semantic status readout (plain typographic tint, reserved strictly for live state) */
 .ojt-pill-accent,
 .ojt-pill-sage,
 .ojt-pill-sand,
 .ojt-pill-alert {
   border-radius: 4px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
 .ojt-pill-accent {
   background-color: var(--accent-soft);
   color: var(--accent);
-  border: 1px solid transparent;
 }
 
 .ojt-pill-sage {
   background-color: var(--sage-soft);
   color: var(--sage);
-  border: 1px solid transparent;
 }
 
 .ojt-pill-sand {
   background-color: var(--sand-soft);
   color: var(--sand);
-  border: 1px solid transparent;
 }
 
 .ojt-pill-alert {
   background-color: var(--alert-soft);
   color: var(--alert);
-  border: 1px solid transparent;
 }
 
 .ojt-hud-glass {
@@ -283,7 +345,6 @@ input[type="range"].ojt-slider::-moz-range-thumb {
   cursor: pointer;
 }
 
-/* Slim Scrollbar */
 .ojt-scroll::-webkit-scrollbar {
   width: 5px;
   height: 5px;

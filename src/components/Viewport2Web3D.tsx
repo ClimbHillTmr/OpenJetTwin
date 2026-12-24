@@ -174,36 +174,28 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
 
   return (
     <section className="ojt-card flex-1 min-h-0 flex flex-col overflow-hidden relative">
-      <div className="ojt-viewport-head flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <span className="ojt-pill-accent font-mono text-[10.5px] font-bold px-1.5 py-0.5">
-            02
-          </span>
-          <div>
-            <div className="ojt-eyebrow">ms · STAGE RAMP, DUAL-ROW BANKS &amp; 3D BALLISTICS</div>
-            <h2 className="text-xs font-semibold mt-0.5" style={{ color: 'var(--ink)' }}>
-              {zh
-                ? '滑台助跑速度包络、双排歧管水力与三维液滴雨飞行 Web3D 视窗'
-                : '3D Stage Ramp Envelope, Dual-Row Hydraulics & Droplet-Rain Web3D'}
-            </h2>
-          </div>
-        </div>
+      <div className="ojt-viewport-head flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+        <h2 className="ojt-panel-title truncate" style={{ color: 'var(--ink)' }}>
+          {zh
+            ? '滑台助跑速度包络、多排歧管水力与三维液滴飞行视窗'
+            : 'Stage ramp envelope, multi-row hydraulics, and 3D droplet flight'}
+        </h2>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] ojt-tabular">
-          <span className="ojt-pill-sage px-2 py-0.5 font-mono">
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px] ojt-tabular">
+          <span className="ojt-pill-sage px-2 py-0.5">
             {singleRowMode
-              ? `1/${rows}R (${singleRowNpi}NPI·${rows}×)`
-              : `${rows}R (L=${snapshot.scale2.rowOffsetMm.toFixed(2)}mm·${snapshot.scale2.interRowArrivalLagMs.toFixed(0)}ms)`}{' '}
+              ? `1/${rows}R (${singleRowNpi} NPI · ${rows}×)`
+              : `${rows}R (L=${snapshot.scale2.rowOffsetMm.toFixed(2)} mm · ${snapshot.scale2.interRowArrivalLagMs.toFixed(0)} ms)`}{' '}
             · {phases}Φ
           </span>
-          <span className="ojt-pill-sand px-2 py-0.5 font-mono">
+          <span className="ojt-pill-sand px-2 py-0.5">
             {zh ? '掉量' : 'Droop'} -{snapshot.scale2.peakVolumeDroopPct.toFixed(1)}%
           </span>
-          <span className="ojt-pill-accent px-2 py-0.5 font-mono">{fps} FPS</span>
+          <span className="ojt-pill-accent px-2 py-0.5">{fps} FPS</span>
           <button
             type="button"
             onClick={captureWeb3DSnapshot}
-            className="ojt-btn !px-2 !py-0.5 !text-[11px]"
+            className="ojt-btn !px-2 !py-0.5 !text-[12px]"
           >
             <Camera className="h-3 w-3" />
             <span>PNG</span>
