@@ -18,6 +18,8 @@ export interface DropletBallisticsSample {
   /** Backwards-compatible alias for couetteEntrainmentUm */
   couetteDriftUm: number;
   lateralYShiftUm: number;
+  /** True when aerodynamic drag decelerates the droplet into mist stall before hitting the substrate */
+  stalled?: boolean;
 }
 
 export type DropletFlightResult = DropletBallisticsSample;
@@ -48,6 +50,7 @@ const ZERO_BALLISTICS_SAMPLE: DropletBallisticsSample = {
   netAeroLagUm: 0,
   couetteDriftUm: 0,
   lateralYShiftUm: 0,
+  stalled: false,
 };
 
 function downsampleTrajectoryPath(
@@ -143,13 +146,13 @@ function runDropletBallisticsRk2(
     const zMid = z + vz * dt;
     const vxMid = vx + a1.ax * dt;
     const vyMid = vy + a1.ay * dt;
-    const vzMid = Math.min(-0.25, vz + a1.az * dt);
+    const vzMid = Math.min(-1e-6, vz + a1.az * dt);
     const a2 = evalAccel(zMid, vxMid, vyMid, vzMid);
 
     const avgAx = 0.5 * (a1.ax + a2.ax);
     const avgAy = 0.5 * (a1.ay + a2.ay);
     const avgAz = 0.5 * (a1.az + a2.az);
-    const nextVz = Math.min(-0.25, vz + avgAz * dt);
+    const nextVz = Math.min(-1e-6, vz + avgAz * dt);
     const stepVz = 0.5 * (vz + nextVz);
     const nextZ = z + stepVz * dt;
 
@@ -158,7 +161,7 @@ function runDropletBallisticsRk2(
       const subDt = dt * frac;
       const subVxEnd = vx + avgAx * subDt;
       const subVyEnd = vy + avgAy * subDt;
-      const subVzEnd = Math.min(-0.25, vz + avgAz * subDt);
+      const subVzEnd = Math.min(-1e-6, vz + avgAz * subDt);
       xAirM += 0.5 * (vx + subVxEnd) * subDt;
       yM += 0.5 * (vy + subVyEnd) * subDt;
       vx = subVxEnd;
@@ -203,6 +206,7 @@ function runDropletBallisticsRk2(
     }
   }
 
+  const stalled = z > 0;
   const flightTimeUs = tS * 1e6;
   const impactVelMS = Math.hypot(vx, vy, vz);
   const couetteEntrainmentUm = xAirM * 1e6;
@@ -219,6 +223,7 @@ function runDropletBallisticsRk2(
       netAeroLagUm,
       couetteDriftUm: couetteEntrainmentUm,
       lateralYShiftUm,
+      stalled,
     },
     rawPath,
   };

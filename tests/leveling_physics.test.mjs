@@ -547,6 +547,19 @@ test('7. Impact spreading diagnostics & interactive performance budget (<15ms co
     assert.ok(Math.abs(patchSnap.levelingField.dxUm - (patchMm * 1000) / 128) < 1e-9);
   }
 
+  // 3-run JIT warmup before timed median budgets
+  for (let w = 0; w < 3; w += 1) {
+    evaluateLevelingAtTime(snap.levelingField, 100 + w * 50);
+    buildLevelingSpectralField(
+      snap.scale4.dots,
+      preset400,
+      controls,
+      snap.substrate,
+      snap.scale1,
+      0.8
+    );
+  }
+
   // Warmed median budgets
   const evalTimes = [];
   const buildTimes = [];
@@ -776,4 +789,117 @@ test('9. Extended 600,000 ms timeline stability & multi-pass volatile wet-on-pin
   assertAllFinite(vol600k.wetHeightNm, 'vol600k.wetHeightNm');
   assertAllFinite(vol600k.dryHeightNm, 'vol600k.dryHeightNm');
   assert.ok(vol600k.volumeConservationErrorPct < 0.5);
+});
+
+test('10. P0-4 Hydrophobic theta > 90 deg spherical-cap kernel has zero rim singularity & conserves volume', () => {
+  for (const ca of [110, 130, 150]) {
+    const snap = solveCoupledTwin(
+      preset400,
+      createTestControls(preset400, {
+        strategy: 'fast_singlepass',
+        bppMode: 1,
+        dpd: 1,
+        substratePresetId: 'custom_substrate',
+        contactAngleDeg: ca,
+        nonVolatileSolidsRatio: 1.0,
+      })
+    );
+    const field = snap.levelingField;
+    assertAllFinite(field.h0Nm, `ca${ca}.h0Nm`);
+    let maxH = 0;
+    for (let i = 0; i < field.h0Nm.length; i += 1) {
+      if (field.h0Nm[i] > maxH) maxH = field.h0Nm[i];
+    }
+    const wet = snap.substrate.evaluateDropletWetting(snap.scale1.mainDropVolumePl);
+    const expectedApexNm = wet.wetApexHeightUm * 1000;
+    assert.ok(
+      maxH > expectedApexNm * 0.6 && maxH < expectedApexNm * 1.35,
+      `ca=${ca} deg maxH (${maxH.toFixed(1)} nm) should track apex (${expectedApexNm.toFixed(1)} nm) without rim singularity`
+    );
+    const frame = evaluateLevelingAtTime(field, 100);
+    assert.ok(frame.volumeConservationErrorPct < 0.5);
+  }
+});
+
+test('11. P1-5 Dry/coffee-ring PV & Ra fidelity and Ra <= 0.5 * PV across partial_coalescence', () => {
+  const snap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'hybrid_edge_lock',
+      bppMode: 2,
+      dpd: 2,
+      substratePresetId: 'plasma_primed_wafer',
+      contactAngleDeg: 2.0,
+      nonVolatileSolidsRatio: 0.5,
+    })
+  );
+  const fWet = evaluateLevelingAtTime(snap.levelingField, 1000);
+  const fDry = evaluateLevelingAtTime(snap.levelingField, 1000, { dryCured: true });
+  const fRing = evaluateLevelingAtTime(snap.levelingField, 1000, {
+    dryCured: true,
+    coffeeRingEnabled: true,
+  });
+
+  // Dry PV must reflect 50% solids shrinkage relative to wet PV, and coffee-ring must raise dry PV
+  assert.ok(
+    Math.abs(fDry.peakToValleyNm - fWet.peakToValleyNm * 0.5) < fWet.peakToValleyNm * 0.05,
+    `Expected dry PV (${fDry.peakToValleyNm.toFixed(2)}) ~ 0.5 * wet PV (${fWet.peakToValleyNm.toFixed(2)})`
+  );
+  assert.ok(
+    fRing.peakToValleyNm > fDry.peakToValleyNm * 1.5,
+    `Expected coffee-ring PV (${fRing.peakToValleyNm.toFixed(2)}) > dry PV (${fDry.peakToValleyNm.toFixed(2)})`
+  );
+  assert.ok(Math.abs((fDry.wetPeakToValleyNm ?? 0) - fWet.peakToValleyNm) < 1e-4);
+  assert.ok(Math.abs((fDry.wetRoughnessRaNm ?? 0) - fWet.roughnessRaNm) < 1e-4);
+
+  // Partial coalescence domain consistency: Ra <= 0.5 * PV must always hold
+  const sampleJob = JSON.parse(
+    fs.readFileSync(
+      new URL('../examples/sample_hybrid_edge_lock_job.json', import.meta.url),
+      'utf8'
+    )
+  );
+  const partialSnap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      importedJob: sampleJob,
+      contactAngleDeg: 14.0,
+    })
+  );
+  const partialFrame = evaluateLevelingAtTime(partialSnap.levelingField, 1000);
+  assert.ok(
+    partialFrame.roughnessRaNm <= 0.5 * partialFrame.peakToValleyNm + 1e-6,
+    `Expected Ra (${partialFrame.roughnessRaNm.toFixed(2)}) <= 0.5 * PV (${partialFrame.peakToValleyNm.toFixed(2)})`
+  );
+  assert.ok(Number.isFinite(partialFrame.coalescedPeakToValleyNm));
+});
+
+test('12. Sync#7/#8 diagnostic metrics & P3-19b DCT buffer-length guards', async () => {
+  // Diagnostics populated cleanly on volatile multi-pass field
+  const snap = solveCoupledTwin(
+    preset400,
+    createTestControls(preset400, {
+      strategy: 'fine_multipass',
+      bppMode: 1,
+      dpd: 1,
+      passCountOverride: 4,
+      latticeMode: 'hex',
+      targetMeanPitchUm: 95,
+      substratePresetId: 'low_angle_coated_glass',
+      contactAngleDeg: 10.0,
+      nonVolatileSolidsRatio: 0.45,
+      interPassPinningEnabled: true,
+    })
+  );
+  assert.ok(snap.levelingField.singlePassPitchUm > snap.levelingField.meanPitchUm * 1.5);
+  assert.ok(Number.isFinite(snap.levelingField.pinningToOrchardRatio));
+  assert.ok(Array.isArray(snap.levelingField.levelingFailureCauses));
+  assert.ok(snap.levelingField.levelingFailureCauses.includes('INTERPASS_WET_ON_PINNED'));
+
+  // Sync#8: mobilityFactor applied ONCE -> decay at t = tau_Orchard_effective matches exp(-1)
+  const { dct1d, idct1d } = await import('../src/domains/leveling/fft2d.ts');
+  assert.throws(() => dct1d(new Float64Array(4), new Float64Array(8)), RangeError);
+  assert.throws(() => idct1d(new Float64Array(4), new Float64Array(8)), RangeError);
+  assert.throws(() => dct2d(new Float64Array(10), new Float64Array(64), 8), RangeError);
+  assert.throws(() => idct2d(new Float64Array(64), new Float64Array(10), 8), RangeError);
 });

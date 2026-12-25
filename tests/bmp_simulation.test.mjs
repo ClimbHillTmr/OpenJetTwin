@@ -217,3 +217,94 @@ test('Pillar 2 (BMP Nozzle Alignment & Pass Summaries): resolveNozzleIndexForRow
     }
   }
 });
+
+test('Sync#5/#9/#11 & P3-19c: Companion multi-pass BMP masks, strict validation, 1-bit physical-pitch ROI extraction & customFieldSizeMm bounds', () => {
+  const passABuf = encodeSyntheticBmpArrayBuffer({
+    width: 64,
+    height: 64,
+    bitDepth: 1,
+    maxLevel: 1,
+    pixelLevelAt: (x, y) => ((x + y) % 2 === 0 ? 1 : 0),
+  });
+  const passBBuf = encodeSyntheticBmpArrayBuffer({
+    width: 64,
+    height: 64,
+    bitDepth: 1,
+    maxLevel: 1,
+    pixelLevelAt: (x, y) => ((x + y) % 2 === 1 ? 1 : 0),
+  });
+  const mismatchedBuf = encodeSyntheticBmpArrayBuffer({
+    width: 32,
+    height: 64,
+    bitDepth: 1,
+    maxLevel: 1,
+    pixelLevelAt: () => 1,
+  });
+
+  const rasterA = parseBmpArrayBuffer(passABuf, 'passA.bmp');
+  const rasterB = parseBmpArrayBuffer(passBBuf, 'passB.bmp');
+  const rasterBad = parseBmpArrayBuffer(mismatchedBuf, 'bad.bmp');
+
+  // Dimension mismatch must throw RangeError instead of silently dropping companion
+  assert.throws(
+    () =>
+      solveCoupledTwin(
+        preset400,
+        createBaseControls({
+          enabled: true,
+          raster: rasterA,
+          companionPassRasters: [rasterBad],
+          polarity: 'dark_is_ink',
+          transposeXY: false,
+          scalingMode: 'physical_pitch',
+        })
+      ),
+    RangeError
+  );
+
+  // Valid 2-pass companion rasters: consistent histogram sum, 2 passes, single-drop 1-bit quantization
+  const multiSnap = solveCoupledTwin(preset400, {
+    ...createBaseControls({
+      enabled: true,
+      raster: rasterA,
+      companionPassRasters: [rasterB],
+      polarity: 'dark_is_ink',
+      transposeXY: false,
+      scalingMode: 'physical_pitch',
+    }),
+    latticeMode: 'hex', // Must NOT override measured singlePassPitchUm on BMP pattern (Sync#7)
+  });
+  assert.equal(multiSnap.swathPlan.passCount, 2);
+  const histSum = multiSnap.bmpSummary.dpdHistogram.reduce((a, b) => a + b, 0);
+  assert.equal(histSum, 64 * 64 * 2, 'dpdHistogram must account consistently across all pass masks');
+  assert.equal(multiSnap.bmpSummary.dpdHistogram[2], 0, '1-bit mask must never inflate to dpd >= 2');
+
+  // Large physical-pitch BMP with customFieldSizeMm: exact 1:1 levelingRoiDots & zero false keepout_spill
+  const fullFieldBuf = encodeSyntheticBmpArrayBuffer({
+    width: 600,
+    height: 400,
+    bitDepth: 1,
+    maxLevel: 1,
+    pixelLevelAt: (x, y) => (x % 4 === 0 && y % 2 === 0 ? 1 : 0),
+  });
+  const fullRaster = parseBmpArrayBuffer(fullFieldBuf, 'full_field_1bit.bmp');
+  const fullSnap = solveCoupledTwin(preset400, {
+    ...createBaseControls({
+      enabled: true,
+      raster: fullRaster,
+      polarity: 'dark_is_ink',
+      transposeXY: false,
+      scalingMode: 'physical_pitch',
+    }),
+    customFieldSizeMm: [10.0, 30.0],
+  });
+  assert.ok(
+    Array.isArray(fullSnap.scale4.levelingRoiDots) && fullSnap.scale4.levelingRoiDots.length > 0,
+    'Expected exact 1:1 levelingRoiDots for downsampled physical-pitch BMP'
+  );
+  assert.equal(
+    fullSnap.scale4.keepoutViolationCount,
+    0,
+    'customFieldSizeMm enclosing physical-pitch BMP must prevent false keepout_spill'
+  );
+});

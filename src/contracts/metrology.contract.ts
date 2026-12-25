@@ -110,6 +110,8 @@ export interface Scale4BallisticsResult {
   interPassDelayS: number;
   passSummaries: PassBallisticsSummary[];
   dots: LandedDropletPoint[];
+  /** Optional exact 1:1 full-resolution droplets inside the active micro-leveling ROI for physical-pitch BMPs */
+  levelingRoiDots?: LandedDropletPoint[];
 }
 
 export interface CapabilityEnvelope {
@@ -167,6 +169,12 @@ export interface TwinControlState {
   nonVolatileSolidsRatio?: number;
   precursorSuperspreadGain?: number;
   vaporShieldingEnabled?: boolean;
+  /** Optional vapor-shielding gain override [0 .. 1] for chamber / solvent-vapor studies */
+  vaporShieldingGain?: number;
+  /** Optional solvent pinning half-life override [ms] for high/low boiling solvent studies */
+  pinningHalfLifeMs?: number;
+  /** Optional physical stepper field [scanLengthXMm, fieldWidthYMm] for accurate inter-pass delay */
+  customFieldSizeMm?: [number, number];
   waferBowUm: number;
   // Independent Motion-Stage Kinematics Domain
   scanSpeedMmS: number;
@@ -194,6 +202,8 @@ export interface TwinControlState {
   importedJob?: JettingJob;
   /** Optional micro-patch FOV size [mm] for 2D thin-film leveling ROI (default 0.8 mm) */
   levelingPatchSizeMm?: LevelingPatchSizeMm;
+  /** Optional wafer coordinate center [xMm, yMm] of the Stage 3 micro-leveling ROI (default [0, 0]) */
+  levelingRoiCenterMm?: [number, number];
   /** Lattice packing topology ('rect' default, 'hex' equilateral staggered rows) */
   latticeMode?: 'rect' | 'hex';
   /** Optional discrete base pass count override (1P / 2P / 4P / 6P) */

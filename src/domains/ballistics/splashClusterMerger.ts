@@ -23,7 +23,9 @@ export function mergeOverdriveSplashClusters(
   activeConcurrencyRatio: number,
   interRowArrivalLagMs: number,
   singleRowMode: boolean,
-  rows: number
+  rows: number,
+  dieHalfXOverride?: number,
+  dieHalfYOverride?: number
 ): SplashMergeResult {
   if (dots.length < 2) {
     return {
@@ -34,16 +36,19 @@ export function mergeOverdriveSplashClusters(
     };
   }
 
+  const effDieHalfX = dieHalfXOverride ?? substrate.dieHalfX;
+  const effDieHalfY = dieHalfYOverride ?? substrate.dieHalfY;
   const mergeRadiusUm = Math.max(2.35 * nominalFootprintUm, pitchUm * 1.15);
   const mergeRadiusMm = mergeRadiusUm / 1000;
   const mergeRadiusMm2 = mergeRadiusMm * mergeRadiusMm;
   const cellSizeMm = Math.max(0.02, mergeRadiusMm);
 
+  // Key spatial hash by passIndex so droplets from different passes never merge into one arrival instant
   const grid = new Map<string, number[]>();
   for (let idx = 0; idx < dots.length; idx += 1) {
     const d = dots[idx];
     if (d.isSatellite) continue;
-    const key = `${Math.floor(d.xMm / cellSizeMm)}:${Math.floor(d.yMm / cellSizeMm)}`;
+    const key = `${d.passIndex}:${Math.floor(d.xMm / cellSizeMm)}:${Math.floor(d.yMm / cellSizeMm)}`;
     const bucket = grid.get(key);
     if (bucket) bucket.push(idx);
     else grid.set(key, [idx]);
@@ -71,13 +76,13 @@ export function mergeOverdriveSplashClusters(
 
     for (let dx = -1; dx <= 1 && clusterIndices.length < 3; dx += 1) {
       for (let dy = -1; dy <= 1 && clusterIndices.length < 3; dy += 1) {
-        const bucket = grid.get(`${gx + dx}:${gy + dy}`);
+        const bucket = grid.get(`${seed.passIndex}:${gx + dx}:${gy + dy}`);
         if (!bucket) continue;
         for (let b = 0; b < bucket.length && clusterIndices.length < 3; b += 1) {
           const candIdx = bucket[b];
           if (consumed[candIdx]) continue;
           const cand = dots[candIdx];
-          if (cand.isSatellite) continue;
+          if (cand.isSatellite || cand.passIndex !== seed.passIndex) continue;
           const ddx = cand.xMm - seed.xMm;
           const ddy = cand.yMm - seed.yMm;
           if (ddx * ddx + ddy * ddy <= mergeRadiusMm2) {
@@ -116,11 +121,10 @@ export function mergeOverdriveSplashClusters(
       interRowLagMs: rowLagMs,
     });
 
-    const overhangUm = substrate.computeKeepoutOverhangUm(
-      cxMm,
-      cyMm,
-      clusterWetting.wetFootprintRadiusUm
-    );
+    const rFootMm = clusterWetting.wetFootprintRadiusUm * 0.001;
+    const overX = Math.abs(cxMm) + rFootMm - effDieHalfX;
+    const overY = Math.abs(cyMm) + rFootMm - effDieHalfY;
+    const overhangUm = Math.max(0, overX, overY) * 1000;
     const inKeepout = overhangUm > 0.5;
     if (inKeepout) {
       if (overhangUm > addedOverhangPeakUm) addedOverhangPeakUm = overhangUm;

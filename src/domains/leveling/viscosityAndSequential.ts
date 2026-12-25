@@ -24,6 +24,29 @@ import { dct2d, idct2d } from './fft2d.ts';
 const PHI_MAX_PACKING = 0.64;
 const MAX_PHI_RATIO = 0.92;
 
+// 16-point symmetric Gauss-Legendre positive nodes and weights on [-1, 1]
+const GL16_X = [
+  0.09501250983763744,
+  0.2816035507792589,
+  0.4580167776572274,
+  0.6178762444026437,
+  0.755404408355003,
+  0.8656312023878317,
+  0.9445750230732326,
+  0.9894009349916499,
+] as const;
+
+const GL16_W = [
+  0.1894506104550685,
+  0.1826034150449236,
+  0.16915651939500254,
+  0.14959598881657674,
+  0.12462897125553387,
+  0.09515851168249279,
+  0.06225352393864789,
+  0.027152459411754095,
+] as const;
+
 export interface ConcentrationViscosityResult {
   solidsFraction: number;
   effectiveViscosityMpaS: number;
@@ -71,6 +94,94 @@ export function computeConcentrationViscosityMpaS(
   };
 }
 
+function gl16IntegrateKriegerIntervalMs(
+  aMs: number,
+  bMs: number,
+  mu0MpaS: number,
+  nonVolatileSolidsRatio: number,
+  safeHalfLifeMs: number,
+  finalEvapLossRatio: number
+): number {
+  const half = 0.5 * (bMs - aMs);
+  if (half <= 0) return 0;
+  const mid = 0.5 * (aMs + bMs);
+  let sum = 0;
+  for (let i = 0; i < GL16_X.length; i += 1) {
+    const dx = half * GL16_X[i];
+    const sNeg = mid - dx;
+    const sPos = mid + dx;
+    const eNeg = 1 - Math.exp(-sNeg / safeHalfLifeMs);
+    const ePos = 1 - Math.exp(-sPos / safeHalfLifeMs);
+    const rNeg = computeConcentrationViscosityMpaS(
+      mu0MpaS,
+      nonVolatileSolidsRatio,
+      eNeg,
+      finalEvapLossRatio
+    ).viscosityRatio;
+    const rPos = computeConcentrationViscosityMpaS(
+      mu0MpaS,
+      nonVolatileSolidsRatio,
+      ePos,
+      finalEvapLossRatio
+    ).viscosityRatio;
+    sum += GL16_W[i] * (1 / rNeg + 1 / rPos);
+  }
+  return half * sum;
+}
+
+/**
+ * Integrates effective mobility time tau_eff = integral_{tStart}^{tEnd} (mu_0 / mu(s)) ds [ms]
+ * via 16-point Gauss-Legendre quadrature (split at 12 * tau_pin to resolve steep early drying).
+ * Strictly non-decreasing in tEnd and smoothly approaches Infinity as tEnd -> Infinity
+ * (consistent with bounded K-D viscosity ratio <= 250), eliminating un-leveling & jump artifacts.
+ */
+export function integrateKriegerMobilityMs(
+  tStartMs: number,
+  tEndMs: number,
+  mu0MpaS: number,
+  nonVolatileSolidsRatio: number,
+  pinningHalfLifeMs: number,
+  finalEvapLossRatio: number
+): number {
+  const aMs = Math.max(0, Number.isFinite(tStartMs) ? tStartMs : 0);
+  if (Number.isNaN(tEndMs) || tEndMs <= aMs) return 0;
+  if (!Number.isFinite(tEndMs)) return Infinity;
+  if (nonVolatileSolidsRatio >= 0.9999 || finalEvapLossRatio <= 1e-6) {
+    return tEndMs - aMs;
+  }
+
+  const safeHalfLifeMs = Math.max(5, pinningHalfLifeMs);
+  const kneeMs = 12 * safeHalfLifeMs;
+  if (aMs < kneeMs && tEndMs > kneeMs) {
+    return (
+      gl16IntegrateKriegerIntervalMs(
+        aMs,
+        kneeMs,
+        mu0MpaS,
+        nonVolatileSolidsRatio,
+        safeHalfLifeMs,
+        finalEvapLossRatio
+      ) +
+      gl16IntegrateKriegerIntervalMs(
+        kneeMs,
+        tEndMs,
+        mu0MpaS,
+        nonVolatileSolidsRatio,
+        safeHalfLifeMs,
+        finalEvapLossRatio
+      )
+    );
+  }
+  return gl16IntegrateKriegerIntervalMs(
+    aMs,
+    tEndMs,
+    mu0MpaS,
+    nonVolatileSolidsRatio,
+    safeHalfLifeMs,
+    finalEvapLossRatio
+  );
+}
+
 export interface SequentialPassDepositCallbacks {
   gridN: number;
   totalPixels: number;
@@ -86,6 +197,8 @@ export interface SequentialPassDepositCallbacks {
   dropCount: number;
   /** Pass index for each ROI drop i in 0..dropCount-1 */
   dropPassIndex: Int32Array;
+  /** Optional causal spatial-hash registration invoked per drop as its pass lands */
+  onRegisterPassDrop?: (i: number) => void;
   /** Deposits single ROI drop i into hNm and updates pixelDotOwner / Union-Find */
   depositSingleDrop: (i: number, hNm: Float32Array, pixelDotOwner: Int32Array) => void;
   /** Union-Find root lookup & component size */
@@ -97,6 +210,7 @@ export interface SequentialPassResult {
   h0Nm: Float32Array;
   pixelDotOwner: Int32Array;
   effectiveViscosityMpaS: number;
+  elapsedInterPassMs: number;
   passEvolutionSummary: PassLevelingStepSummary[];
 }
 
@@ -120,6 +234,7 @@ export function runSequentialMultiPassLeveling(
     viscosityModel,
     dropCount,
     dropPassIndex,
+    onRegisterPassDrop,
     depositSingleDrop,
     findRoot,
     getRootSize,
@@ -149,9 +264,10 @@ export function runSequentialMultiPassLeveling(
     const pIdx = sortedPasses[stepIdx];
     let passDrops = 0;
 
-    // 1. Deposit all drops belonging to pass pIdx
+    // 1. Causally register & deposit all drops belonging to pass pIdx (never peeking at future passes)
     for (let i = 0; i < dropCount; i += 1) {
       if (dropPassIndex[i] === pIdx) {
+        onRegisterPassDrop?.(i);
         depositSingleDrop(i, hNm, pixelDotOwner);
         passDrops += 1;
       }
@@ -206,6 +322,8 @@ export function runSequentialMultiPassLeveling(
 
     // 3. Evolve inter-pass capillary leveling before next pass arrives
     const hasNextPass = stepIdx < sortedPasses.length - 1;
+    const tStepStartMs = stepIdx * Math.max(0, interPassDelayMs);
+    const tStepEndMs = (stepIdx + 1) * Math.max(0, interPassDelayMs);
     const elapsedMs = (stepIdx + 0.5) * Math.max(0, interPassDelayMs);
     const evapProgress =
       nonVolatileSolidsRatio >= 0.9999 || elapsedMs <= 0
@@ -234,13 +352,29 @@ export function runSequentialMultiPassLeveling(
 
     if (hasNextPass && interPassDelayMs > 0 && coalescedCount > 0) {
       const hRefSI = (coalescedSumNm / coalescedCount) * 1e-9;
-      const muSI = Math.max(1e-4, stepMuMpaS * 1e-3);
-      const bOrchard = (gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI);
-      const dtEffS =
-        nonVolatileSolidsRatio >= 0.9999
-          ? interPassDelayMs * 1e-3
-          : (safeHalfLifeMs * (1 - Math.exp(-interPassDelayMs / safeHalfLifeMs))) * 1e-3;
-      const bt = bOrchard * dtEffS;
+      let bt: number;
+      if (viscosityModel === 'krieger_dougherty') {
+        const mu0SI = Math.max(1e-4, mu0MpaS * 1e-3);
+        const bOrchard0 = (gammaSI * hRefSI * hRefSI * hRefSI) / (3 * mu0SI);
+        const dtMobS =
+          integrateKriegerMobilityMs(
+            tStepStartMs,
+            tStepEndMs,
+            mu0MpaS,
+            nonVolatileSolidsRatio,
+            safeHalfLifeMs,
+            finalEvapLossRatio
+          ) * 1e-3;
+        bt = bOrchard0 * dtMobS;
+      } else {
+        const muSI = Math.max(1e-4, stepMuMpaS * 1e-3);
+        const bOrchard = (gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI);
+        const dtEffS =
+          nonVolatileSolidsRatio >= 0.9999
+            ? interPassDelayMs * 1e-3
+            : (safeHalfLifeMs * (1 - Math.exp(-interPassDelayMs / safeHalfLifeMs))) * 1e-3;
+        bt = bOrchard * dtEffS;
+      }
 
       if (bt > 0) {
         const clusterMean = new Float64Array(stepClusterCount + 1);
@@ -302,10 +436,14 @@ export function runSequentialMultiPassLeveling(
     });
   }
 
+  const elapsedInterPassMs =
+    Math.max(0, sortedPasses.length - 1) * Math.max(0, interPassDelayMs);
+
   return {
     h0Nm: hNm,
     pixelDotOwner,
     effectiveViscosityMpaS: currentMuMpaS,
+    elapsedInterPassMs,
     passEvolutionSummary,
   };
 }

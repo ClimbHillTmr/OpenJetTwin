@@ -84,21 +84,15 @@ export function evaluateSubstrateDropletWetting(
   const effectiveContactAngleDeg = clamp((2 * Math.atan(uEff) * 180) / Math.PI, 0.1, 165);
   const wetApexHeightUm = wetFootprintRadiusUm * uEff;
 
+  // Non-volatile solids fraction `solids` (phi_solid = V_dry / V_wet) is physically conserved:
+  // total volatile fraction cannot exceed `1 - solids`. Dense vapor shielding retains a small
+  // transient solvent fraction prior to full bake/UV cure.
   const baseSolventLoss = Math.max(0, 1 - solids);
-  const volatileActivity = Math.min(1, baseSolventLoss / 0.15);
   const shieldFactor = shieldGain * concurrency;
   const delayScale = clamp(openCureDelayS / 1.5, 0.25, 3.0);
-  const thinFilmExposure = clamp(6.0 / Math.max(4.0, effectiveContactAngleDeg), 0.15, 1.5);
-  const unshieldedFraction = 1 - 0.8 * shieldFactor;
-  const openAirMonomerLoss =
-    0.15 *
-    volatileActivity *
-    (solids * solids) *
-    thinFilmExposure *
-    delayScale *
-    unshieldedFraction;
-  const shieldedSolventLoss = baseSolventLoss * (1 - 0.06 * shieldFactor);
-  const evaporationLossRatio = clamp(shieldedSolventLoss + openAirMonomerLoss, 0, 0.94);
+  const transientRetention =
+    0.04 * shieldFactor * clamp(1.5 / Math.max(0.5, delayScale), 0.3, 1.2);
+  const evaporationLossRatio = clamp(baseSolventLoss * (1 - transientRetention), 0, 0.95);
 
   const dryVolumePl = wetVolumePl * (1 - evaporationLossRatio);
   const evaporationLossPct = evaporationLossRatio * 100;

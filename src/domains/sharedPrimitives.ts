@@ -60,6 +60,8 @@ export interface EncoderAndTdmTiming {
   tdmWaveformMaxFreqKhz: number | null;
   /** Single-phase slot duration [us] when tdm_segments is specified, or null otherwise */
   tdmSinglePhaseSlotUs: number | null;
+  /** Canonical single-phase TDM slot duration [us] using maxDpdForBpp-clamped effectiveDpd */
+  phaseSlotDurationUs: number;
 }
 
 /**
@@ -68,7 +70,8 @@ export interface EncoderAndTdmTiming {
  */
 export function resolveEncoderAndTdmTiming(
   preset: PrintheadPreset,
-  controls: Pick<TwinControlState, 'encoderXdpi' | 'scanSpeedMmS' | 'pulseWidthNs'>,
+  controls: Pick<TwinControlState, 'encoderXdpi' | 'scanSpeedMmS' | 'pulseWidthNs'> &
+    Partial<Pick<TwinControlState, 'bppMode' | 'dpd' | 'subpulsePeriodNs'>>,
   fallbackNpi = 400
 ): EncoderAndTdmTiming {
   const baseNpi = preset.geometry.native_npi > 0 ? preset.geometry.native_npi : fallbackNpi;
@@ -83,11 +86,26 @@ export function resolveEncoderAndTdmTiming(
   const tdmSegments = preset.waveform.tdm_segments;
   const tdmSlotCycles = preset.waveform.tdm_slot_cycles ?? 20;
 
+  const bppMode: BppMode = controls.bppMode ?? preset.waveform.bpp_mode ?? 2;
+  const maxAllowedDpd = maxDpdForBpp(
+    bppMode,
+    bppMode === 4 && preset.waveform.bpp_mode === 4
+      ? preset.waveform.palette_dpd
+      : undefined
+  );
+  const rawDpd = controls.dpd ?? preset.waveform.default_dpd ?? 1;
+  const effectiveDpd = clamp(Math.round(rawDpd), 1, maxAllowedDpd);
+  const subpulsePeriodUs = Math.max(
+    0.2,
+    (controls.subpulsePeriodNs ?? preset.waveform.subpulse_period_ns ?? 500) * 1e-3
+  );
+
   if (tdmSegments !== undefined && tdmSegments >= 1) {
     const tdmSinglePhaseSlotUs =
       tdmSegments * tdmSlotCycles * (controls.pulseWidthNs * 1e-3);
     const tCycleUs = phases * tdmSinglePhaseSlotUs;
     const tdmWaveformMaxFreqKhz = 1000 / Math.max(0.5, tCycleUs);
+    const phaseSlotDurationUs = phases > 1 ? tdmSinglePhaseSlotUs : 0;
     return {
       encoderXdpi,
       encoderGridStepUm,
@@ -95,8 +113,14 @@ export function resolveEncoderAndTdmTiming(
       fireFreqHz,
       tdmWaveformMaxFreqKhz,
       tdmSinglePhaseSlotUs,
+      phaseSlotDurationUs,
     };
   }
+
+  const phaseSlotDurationUs =
+    phases > 1
+      ? effectiveDpd * subpulsePeriodUs + 0.5 * preset.acoustics.damping_tau_us
+      : 0;
 
   return {
     encoderXdpi,
@@ -105,6 +129,7 @@ export function resolveEncoderAndTdmTiming(
     fireFreqHz,
     tdmWaveformMaxFreqKhz: null,
     tdmSinglePhaseSlotUs: null,
+    phaseSlotDurationUs,
   };
 }
 

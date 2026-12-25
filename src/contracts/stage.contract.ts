@@ -66,5 +66,5 @@ export interface StageMotionWindowResult {
 
 export type StageTargetBounds = Pick<
   SubstrateFieldGeometry,
-  'dieHalfX' | 'dieHalfY' | 'outerKeepoutMarginXMm'
+  'dieHalfX' | 'dieHalfY' | 'outerKeepoutMarginXMm' | 'scanFieldLengthMm'
 >;

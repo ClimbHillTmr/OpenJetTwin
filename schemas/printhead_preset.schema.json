@@ -91,6 +91,7 @@
         "max_line_freq_khz_by_bpp": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["1", "2", "4"],
           "properties": {
             "1": { "type": "number" },
             "2": { "type": "number" },

@@ -15,6 +15,7 @@ export {
 } from './thinFilmLevelingSolver.ts';
 export {
   computeConcentrationViscosityMpaS,
+  integrateKriegerMobilityMs,
   runSequentialMultiPassLeveling,
   type ConcentrationViscosityResult,
 } from './viscosityAndSequential.ts';

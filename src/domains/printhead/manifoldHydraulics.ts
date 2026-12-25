@@ -96,16 +96,10 @@ export function solveScale2ManifoldAndCrosstalk(
       ? (singleRowMode ? rows * phases : rows * phases - 1) * imperialPitchUm
       : intraRowPitchUm;
 
-  const { fireFreqHz, tdmSinglePhaseSlotUs } = resolveEncoderAndTdmTiming(
+  const { fireFreqHz, phaseSlotDurationUs } = resolveEncoderAndTdmTiming(
     preset,
     controls
   );
-  const phaseSlotDurationUs =
-    phases > 1
-      ? (tdmSinglePhaseSlotUs ??
-        Math.max(1, controls.dpd) * (controls.subpulsePeriodNs * 1e-3) +
-          0.5 * preset.acoustics.damping_tau_us)
-      : 0;
 
   const customClogged = new Set(
     controls.customCloggedNozzles ?? preset.geometry.clogged_nozzles ?? []
@@ -437,7 +431,7 @@ export function solveScale2ManifoldAndCrosstalk(
         : 0;
 
     if (isActive && !isMisfire && rawVol > 0) {
-      totalFlowRateNlS += effectiveVolumePl * fireFreqHz * 1e-6;
+      totalFlowRateNlS += effectiveVolumePl * fireFreqHz * 1e-3;
       const hydraulicDroopPct = Math.max(0, (1.0 - loadEff * wallEff) * 100);
       if (hydraulicDroopPct > peakVolumeDroopPct) peakVolumeDroopPct = hydraulicDroopPct;
       sumActiveDroopPct += hydraulicDroopPct;

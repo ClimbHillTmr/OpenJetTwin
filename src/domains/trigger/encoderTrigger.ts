@@ -26,7 +26,7 @@ export function solveEncoderTriggerSync(
     encoderGridStepUm,
     actualReqFreqKhz,
     tdmWaveformMaxFreqKhz: rawTdmMaxKhz,
-    tdmSinglePhaseSlotUs,
+    phaseSlotDurationUs,
   } = resolveEncoderAndTdmTiming(preset, controls, fallbackNpi);
 
   const scanSpeedMmS = Math.max(0, controls.scanSpeedMmS);
@@ -46,11 +46,6 @@ export function solveEncoderTriggerSync(
 
   const phases = Math.max(1, preset.geometry.shared_wall_phases);
   const tdmWaveformMaxFreqKhz = rawTdmMaxKhz ?? acousticMaxFreqKhz;
-  const phaseSlotDurationUs =
-    phases > 1
-      ? (tdmSinglePhaseSlotUs ??
-        effectiveDpd * subpulsePeriodUs + 0.5 * preset.acoustics.damping_tau_us)
-      : 0;
 
   const bppKey = String(bppMode) as '1' | '2' | '4';
   const hardwareBppFreqKhz = preset.limits.max_line_freq_khz_by_bpp[bppKey] ?? 15.0;

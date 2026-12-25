@@ -87,6 +87,10 @@ export interface SubstrateFieldGeometry {
   vaporShieldingEnabled: boolean;
   fieldHalfX: number;
   fieldHalfY: number;
+  /** Optional physical stepper/scanner field dimensions [scanLengthXMm, fieldWidthYMm] for real inter-pass timing */
+  customFieldSizeMm?: [number, number];
+  /** Optional explicit physical scan stroke length [mm] derived from customFieldSizeMm[0] */
+  scanFieldLengthMm?: number;
   dieHalfX: number;
   dieHalfY: number;
   collarWidthMm: number;

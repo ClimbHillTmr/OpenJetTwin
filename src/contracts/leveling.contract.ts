@@ -9,6 +9,13 @@ export type FilmRegime =
   | 'partial_coalescence'
   | 'continuous_film';
 
+export type LevelingFailureCause =
+  | 'GEOMETRIC_ISOLATED'
+  | 'SINGLE_PASS_ISOLATED_DRYING'
+  | 'PINNING_FASTER_THAN_ORCHARD'
+  | 'INTERPASS_WET_ON_PINNED'
+  | 'LOW_VAPOR_SHIELDING';
+
 export type LevelingPatchSizeMm = 0.5 | 0.8 | 1.6;
 
 export interface ImpactSpreadingCurvePoint {
@@ -65,6 +72,20 @@ export interface LevelingSpectralField {
   wettedCoveragePct: number;
   /** Inherited/measured nearest-neighbor center-to-center droplet spacing in ROI [um] */
   meanPitchUm: number;
+  /** Effective droplet spacing within Pass 0 alone [um] */
+  singlePassPitchUm: number;
+  /** Ratio tau_pin / tau_Orchard when volatile (solids < 0.9999), else Infinity */
+  pinningToOrchardRatio: number;
+  /** Machine-readable active physical failure causes blocking planarization */
+  levelingFailureCauses: LevelingFailureCause[];
+  /** Number of print passes contributing to the field */
+  passCount: number;
+  /** Whether inter-pass wet-on-pinned modeling is enabled */
+  interPassPinningEnabled: boolean;
+  /** Effective substrate vapor shielding gain [0 .. 1] */
+  vaporShieldingGain: number;
+  /** Active nozzle firing concurrency ratio [0 .. 1] */
+  activeConcurrencyRatio: number;
   /** Mean wet droplet diameter 2 * R_wet in ROI [um] for immediate 2R vs a comparison */
   meanWetDiameterUm: number;
   /** Single inter-pass traversal + turnaround delay [ms] */
@@ -90,6 +111,10 @@ export interface LevelingSpectralField {
   viscosityModel?: LevelingViscosityModel;
   /** Effective dynamic viscosity after inter-pass evaporation [mPa·s] */
   effectiveViscosityMpaS?: number;
+  /** Base initial dynamic viscosity before inter-pass evaporation [mPa·s] */
+  mu0MpaS?: number;
+  /** Total elapsed inter-pass drying time already accumulated during sequential deposition [ms] */
+  elapsedInterPassMs?: number;
   /** Per-pass sequential deposition & inter-pass leveling telemetry */
   passEvolutionSummary?: PassLevelingStepSummary[];
 }
@@ -116,12 +141,20 @@ export interface LevelingFrameResult {
   arealMeanDryThicknessNm: number;
   roughnessRaNm: number;
   peakToValleyNm: number;
+  /** Wet-field peak-to-valley roughness over all wetted pixels [nm] */
+  wetPeakToValleyNm?: number;
+  /** Wet-field arithmetic mean roughness Ra over all wetted pixels [nm] */
+  wetRoughnessRaNm?: number;
+  /** Active-field peak-to-valley roughness restricted to coalesced clusters (clusterMask === 2) [nm] */
+  coalescedPeakToValleyNm?: number;
   planarizationRatioPct: number;
   volumeConservationErrorPct: number;
   wettedCoveragePct: number;
   coalescenceConnectivityPct: number;
   characteristicLevelingTimeMs: number;
 }
+
+export type LevelingEvaluationSnapshot = LevelingFrameResult;
 
 export interface CrossSectionProfile {
   axis: 'x' | 'y';

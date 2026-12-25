@@ -179,9 +179,6 @@ export function solveScale1Acoustics(
   const kVel = nomVel1 / (nomOverdrive * Math.max(0.15, etaAcNom));
 
   const overdrive = Math.max(0, effectiveDriveVoltageV - vTh);
-  const rNomUm = preset.geometry.nozzle_radius_um;
-  const rEffectiveUm = preset.geometry.nozzle_radius_um;
-  const orificeAreaRatio = Math.pow(rEffectiveUm / Math.max(1, rNomUm), 2);
   const gammaNomMnM = Math.max(1, preset.fluid.surface_tension_mn_m);
   const capillaryEnergyScale = clamp(
     1 - 0.12 * ((controls.surfaceTensionMnM - gammaNomMnM) / gammaNomMnM),
@@ -205,7 +202,6 @@ export function solveScale1Acoustics(
             overdrive *
             effectiveCoupling *
             viscAtten *
-            orificeAreaRatio *
             capillaryEnergyScale +
             meniscusBiasPl
         ) * floodVolumeMultiplier
@@ -233,7 +229,7 @@ export function solveScale1Acoustics(
     }
     const idealVolPl = v1Pl * Math.max(0.2, sumGain);
     const vel0 =
-      meniscusState !== 'air_ingestion' && overdrive > 0
+      meniscusState !== 'air_ingestion' && overdrive > 0 && v1Pl > 1e-4
         ? Math.max(
             0,
             kVel *
@@ -242,7 +238,6 @@ export function solveScale1Acoustics(
               Math.exp(
                 -0.045 * (effectiveViscosityMpaS - preset.fluid.viscosity_mpa_s)
               ) *
-              orificeAreaRatio *
               capillaryEnergyScale *
               (1 + 0.12 * Math.log(dpdLevel))
           )
@@ -253,8 +248,9 @@ export function solveScale1Acoustics(
     const canEject =
       meniscusState !== 'air_ingestion' &&
       overdrive > 0.25 &&
-      weber >= 6.8 &&
-      ohnesorge <= 1.12;
+      v1Pl > 1e-4 &&
+      weber >= 8.0 &&
+      ohnesorge <= 1.0;
 
     const tBreakUs =
       1.52 * tCapUs * Math.pow(controls.pulseWidthNs / Math.max(50, tAcNs), 0.35) +
@@ -265,12 +261,14 @@ export function solveScale1Acoustics(
     const derbyMaxWeber = computeDerbyMaxWeber(zNumber);
 
     const hasSat =
-      canEject && (ligamentAspect > criticalLigamentRatio || weber > derbyMaxWeber);
+      canEject &&
+      (ligamentAspect > criticalLigamentRatio || weber > derbyMaxWeber || zNumber > 14.0);
     const satShare = hasSat
       ? clamp(
           0.08 +
             0.09 * Math.max(0, ligamentAspect - criticalLigamentRatio) +
-            0.002 * Math.max(0, weber - derbyMaxWeber),
+            0.002 * Math.max(0, weber - derbyMaxWeber) +
+            0.008 * Math.max(0, zNumber - 14.0),
           0.08,
           0.26
         )

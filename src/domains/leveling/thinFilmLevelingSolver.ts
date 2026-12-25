@@ -4,6 +4,7 @@ import type {
   FilmRegime,
   LandedDropletPoint,
   LevelingDepositionMode,
+  LevelingFailureCause,
   LevelingFrameResult,
   LevelingPatchSizeMm,
   LevelingSpectralField,
@@ -12,12 +13,13 @@ import type {
   PrintheadPreset,
   Scale1AcousticsResult,
   SubstrateFieldGeometry,
+  SwathPatternSource,
   TwinControlState,
 } from '../../contracts/index.ts';
 import { clamp } from '../sharedPrimitives.ts';
 import { dct2d, idct2d } from './fft2d.ts';
 import {
-  computeConcentrationViscosityMpaS,
+  integrateKriegerMobilityMs,
   runSequentialMultiPassLeveling,
 } from './viscosityAndSequential.ts';
 
@@ -29,6 +31,8 @@ export interface LevelingBuildContext {
   interPassDelayMs?: number;
   nominalDropSpacingUm?: number;
   meanWetDiameterUm?: number;
+  patternSource?: SwathPatternSource;
+  latticeMode?: 'rect' | 'hex';
 }
 
 // Pre-allocated scratch buffers for N=128 zero-allocation scrubbing & spectral build
@@ -223,6 +227,138 @@ function computeOrchardCharacteristicMs(
   return Math.min(1e9, ((3 * muSI) / denom) * 1000);
 }
 
+function computeEffectiveMobilityFactor(params: {
+  nonVolatileSolidsRatio: number;
+  passCount: number;
+  interPassPinningEnabled: boolean;
+  interPassPinningLockRatio: number;
+  singlePassPitchUm: number;
+  meanWetDiameterUm: number;
+  interPassDelayMs: number;
+  pinningHalfLifeMs: number;
+  passDepositionMode?: LevelingDepositionMode;
+}): {
+  mobilityFactor: number;
+  isSinglePassIsolatedWetOnPinned: boolean;
+} {
+  // In sequential mode, inter-pass drying & viscosity evolution are stepped explicitly per pass
+  if (params.passDepositionMode === 'sequential') {
+    return { mobilityFactor: 1.0, isSinglePassIsolatedWetOnPinned: false };
+  }
+
+  const baseMobility = clamp(
+    1 - 0.85 * (params.interPassPinningLockRatio ?? 0),
+    0.05,
+    1.0
+  );
+  const isSinglePassIsolatedWetOnPinned =
+    params.nonVolatileSolidsRatio < 0.9999 &&
+    params.passCount > 1 &&
+    params.interPassPinningEnabled &&
+    params.meanWetDiameterUm > 0 &&
+    params.singlePassPitchUm > params.meanWetDiameterUm &&
+    params.interPassDelayMs > params.pinningHalfLifeMs * 2;
+
+  if (!isSinglePassIsolatedWetOnPinned) {
+    return { mobilityFactor: baseMobility, isSinglePassIsolatedWetOnPinned: false };
+  }
+
+  const delaySeverity = clamp(
+    (params.interPassDelayMs - 2 * params.pinningHalfLifeMs) /
+      Math.max(10, 4 * params.pinningHalfLifeMs),
+    0,
+    1
+  );
+  return {
+    mobilityFactor: clamp(baseMobility * (1 - 0.75 * delaySeverity), 0.05, 1.0),
+    isSinglePassIsolatedWetOnPinned: true,
+  };
+}
+
+function computeLevelingDiagnosticMetrics(params: {
+  filmRegime: FilmRegime;
+  nonVolatileSolidsRatio: number;
+  pinningHalfLifeMs: number;
+  characteristicLevelingTimeMs: number;
+  meanPitchUm: number;
+  singlePassPitchUm: number;
+  meanWetDiameterUm: number;
+  passCount: number;
+  interPassDelayMs: number;
+  interPassPinningEnabled: boolean;
+  interPassPinningLockRatio: number;
+  vaporShieldingGain: number;
+  activeConcurrencyRatio: number;
+}): {
+  pinningToOrchardRatio: number;
+  levelingFailureCauses: LevelingFailureCause[];
+} {
+  const {
+    filmRegime,
+    nonVolatileSolidsRatio,
+    pinningHalfLifeMs,
+    characteristicLevelingTimeMs,
+    meanPitchUm,
+    singlePassPitchUm,
+    meanWetDiameterUm,
+    passCount,
+    interPassDelayMs,
+    interPassPinningEnabled,
+    interPassPinningLockRatio,
+    vaporShieldingGain,
+    activeConcurrencyRatio,
+  } = params;
+
+  const pinningToOrchardRatio =
+    nonVolatileSolidsRatio >= 0.9999
+      ? Infinity
+      : filmRegime === 'empty' || characteristicLevelingTimeMs <= 0
+        ? 0
+        : pinningHalfLifeMs / Math.max(1e-3, characteristicLevelingTimeMs);
+
+  const causes: LevelingFailureCause[] = [];
+  if (filmRegime === 'empty') {
+    return { pinningToOrchardRatio, levelingFailureCauses: causes };
+  }
+
+  const isGeometricIsolated =
+    filmRegime === 'isolated_pinned_caps' ||
+    (meanWetDiameterUm > 0 && meanWetDiameterUm < meanPitchUm);
+  if (isGeometricIsolated) {
+    causes.push('GEOMETRIC_ISOLATED');
+  }
+
+  if (nonVolatileSolidsRatio < 0.9999) {
+    if (
+      passCount > 1 &&
+      interPassPinningEnabled &&
+      meanWetDiameterUm > 0 &&
+      singlePassPitchUm > meanWetDiameterUm &&
+      interPassDelayMs > pinningHalfLifeMs * 2
+    ) {
+      causes.push('SINGLE_PASS_ISOLATED_DRYING');
+    }
+
+    if (
+      passCount > 1 &&
+      interPassPinningEnabled &&
+      (interPassPinningLockRatio >= 0.25 || interPassDelayMs > pinningHalfLifeMs)
+    ) {
+      causes.push('INTERPASS_WET_ON_PINNED');
+    }
+
+    if (pinningToOrchardRatio < 1.0) {
+      causes.push('PINNING_FASTER_THAN_ORCHARD');
+    }
+
+    if (vaporShieldingGain * activeConcurrencyRatio < 0.3) {
+      causes.push('LOW_VAPOR_SHIELDING');
+    }
+  }
+
+  return { pinningToOrchardRatio, levelingFailureCauses: causes };
+}
+
 function buildEmptySpectralField(
   patchSizeMm: LevelingPatchSizeMm,
   gridN: number,
@@ -234,7 +370,12 @@ function buildEmptySpectralField(
   meanPitchUm = 63.5,
   meanWetDiameterUm = 0,
   interPassDelayMs = 0,
-  interPassPinningLockRatio = 0
+  interPassPinningLockRatio = 0,
+  singlePassPitchUm = meanPitchUm,
+  passCount = 1,
+  interPassPinningEnabled = true,
+  vaporShieldingGain = 0.25,
+  activeConcurrencyRatio = 0.4
 ): LevelingSpectralField {
   const totalPixels = gridN * gridN;
   const dxUm = (patchSizeMm * 1000) / gridN;
@@ -250,6 +391,8 @@ function buildEmptySpectralField(
     hRefNm: 0,
     gammaMnM,
     muMpaS,
+    mu0MpaS: muMpaS,
+    elapsedInterPassMs: 0,
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
@@ -257,6 +400,13 @@ function buildEmptySpectralField(
     coalescenceConnectivityPct: 0,
     wettedCoveragePct: 0,
     meanPitchUm,
+    singlePassPitchUm,
+    pinningToOrchardRatio: nonVolatileSolidsRatio >= 0.9999 ? Infinity : 0,
+    levelingFailureCauses: [],
+    passCount,
+    interPassPinningEnabled,
+    vaporShieldingGain,
+    activeConcurrencyRatio,
     meanWetDiameterUm,
     interPassDelayMs,
     interPassPinningLockRatio,
@@ -283,14 +433,21 @@ function finalizeSpectralFieldFromClusters(params: {
   coalescenceConnectivityPct: number;
   gammaMnM: number;
   muMpaS: number;
+  mu0MpaS?: number;
+  elapsedInterPassMs?: number;
   pinningHalfLifeMs: number;
   nonVolatileSolidsRatio: number;
   finalEvapLossRatio: number;
   nominalPitchUm: number;
   meanPitchUm: number;
+  singlePassPitchUm: number;
   meanWetDiameterUm: number;
   interPassDelayMs: number;
   interPassPinningLockRatio: number;
+  passCount: number;
+  interPassPinningEnabled: boolean;
+  vaporShieldingGain: number;
+  activeConcurrencyRatio: number;
   passDepositionMode?: LevelingDepositionMode;
   viscosityModel?: LevelingViscosityModel;
   effectiveViscosityMpaS?: number;
@@ -308,14 +465,21 @@ function finalizeSpectralFieldFromClusters(params: {
     coalescenceConnectivityPct,
     gammaMnM,
     muMpaS,
+    mu0MpaS,
+    elapsedInterPassMs,
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
     nominalPitchUm,
     meanPitchUm,
+    singlePassPitchUm,
     meanWetDiameterUm,
     interPassDelayMs,
     interPassPinningLockRatio,
+    passCount,
+    interPassPinningEnabled,
+    vaporShieldingGain,
+    activeConcurrencyRatio,
     passDepositionMode,
     viscosityModel,
     effectiveViscosityMpaS,
@@ -333,8 +497,8 @@ function finalizeSpectralFieldFromClusters(params: {
   let totalHeightSumNm = 0;
   let coalescedHeightSumNm = 0;
   let maxIsolatedNm = 0;
-  let minCoalescedNm = Infinity;
-  let maxCoalescedNm = -Infinity;
+  let minWettedNm = Infinity;
+  let maxWettedNm = -Infinity;
 
   for (let i = 0; i < totalPixels; i += 1) {
     const cid = clusterIds[i];
@@ -348,13 +512,13 @@ function finalizeSpectralFieldFromClusters(params: {
     totalHeightSumNm += h;
     clusterCounts[cid] += 1;
     clusterTargetSumNm[cid] += h;
+    if (h < minWettedNm) minWettedNm = h;
+    if (h > maxWettedNm) maxWettedNm = h;
 
     if (clusterIsCoalesced[cid] === 1) {
       clusterMask[i] = 2;
       coalescedPixels += 1;
       coalescedHeightSumNm += h;
-      if (h < minCoalescedNm) minCoalescedNm = h;
-      if (h > maxCoalescedNm) maxCoalescedNm = h;
     } else {
       clusterMask[i] = 1;
       if (h > maxIsolatedNm) maxIsolatedNm = h;
@@ -380,7 +544,12 @@ function finalizeSpectralFieldFromClusters(params: {
       meanPitchUm,
       meanWetDiameterUm,
       interPassDelayMs,
-      interPassPinningLockRatio
+      interPassPinningLockRatio,
+      singlePassPitchUm,
+      passCount,
+      interPassPinningEnabled,
+      vaporShieldingGain,
+      activeConcurrencyRatio
     );
   }
 
@@ -400,11 +569,21 @@ function finalizeSpectralFieldFromClusters(params: {
   const initialPvNm =
     filmRegime === 'isolated_pinned_caps'
       ? maxIsolatedNm
-      : maxCoalescedNm >= minCoalescedNm
-        ? maxCoalescedNm - minCoalescedNm
+      : maxWettedNm >= minWettedNm
+        ? maxWettedNm - minWettedNm
         : 0;
 
-  const mobilityFactor = clamp(1 - 0.85 * interPassPinningLockRatio, 0.05, 1.0);
+  const { mobilityFactor } = computeEffectiveMobilityFactor({
+    nonVolatileSolidsRatio,
+    passCount,
+    interPassPinningEnabled,
+    interPassPinningLockRatio,
+    singlePassPitchUm,
+    meanWetDiameterUm,
+    interPassDelayMs,
+    pinningHalfLifeMs,
+    passDepositionMode,
+  });
   const baseCharacteristicMs = computeOrchardCharacteristicMs(
     hRefNm,
     gammaMnM,
@@ -413,6 +592,23 @@ function finalizeSpectralFieldFromClusters(params: {
   );
   const characteristicLevelingTimeMs =
     baseCharacteristicMs > 0 ? Math.min(1e9, baseCharacteristicMs / mobilityFactor) : 0;
+
+  const { pinningToOrchardRatio, levelingFailureCauses } =
+    computeLevelingDiagnosticMetrics({
+      filmRegime,
+      nonVolatileSolidsRatio,
+      pinningHalfLifeMs,
+      characteristicLevelingTimeMs,
+      meanPitchUm,
+      singlePassPitchUm,
+      meanWetDiameterUm,
+      passCount,
+      interPassDelayMs,
+      interPassPinningEnabled,
+      interPassPinningLockRatio,
+      vaporShieldingGain,
+      activeConcurrencyRatio,
+    });
 
   // Build smooth excess height field d0 = h0 - h_cluster_mean inside coalesced support, 0 outside
   const d0 = totalPixels === DEFAULT_PIXELS ? SCRATCH_D0 : new Float64Array(totalPixels);
@@ -443,6 +639,8 @@ function finalizeSpectralFieldFromClusters(params: {
     hRefNm,
     gammaMnM,
     muMpaS,
+    mu0MpaS: mu0MpaS ?? muMpaS,
+    elapsedInterPassMs: elapsedInterPassMs ?? 0,
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
@@ -450,6 +648,13 @@ function finalizeSpectralFieldFromClusters(params: {
     coalescenceConnectivityPct,
     wettedCoveragePct,
     meanPitchUm,
+    singlePassPitchUm,
+    pinningToOrchardRatio,
+    levelingFailureCauses,
+    passCount,
+    interPassPinningEnabled,
+    vaporShieldingGain,
+    activeConcurrencyRatio,
     meanWetDiameterUm,
     interPassDelayMs,
     interPassPinningLockRatio,
@@ -576,7 +781,12 @@ export function buildLevelingSpectralFieldFromHeightMap(
       nominalPitchUm,
       0,
       0,
-      0
+      0,
+      nominalPitchUm,
+      1,
+      true,
+      0.5,
+      1.0
     );
   }
 
@@ -597,35 +807,31 @@ export function buildLevelingSpectralFieldFromHeightMap(
     coalescenceConnectivityPct: 100,
     gammaMnM,
     muMpaS,
+    mu0MpaS: muMpaS,
+    elapsedInterPassMs: 0,
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
     nominalPitchUm,
     meanPitchUm: nominalPitchUm,
+    singlePassPitchUm: nominalPitchUm,
     meanWetDiameterUm: 0,
     interPassDelayMs: 0,
     interPassPinningLockRatio: 0,
+    passCount: 1,
+    interPassPinningEnabled: true,
+    vaporShieldingGain: 0.5,
+    activeConcurrencyRatio: 1.0,
   });
 }
 
-function measureRoiMeanPitchUmSoa(
+function measureRoiMeanPitchFromSrcIndices(
   ws: RoiSoaWorkspace,
-  m: number,
-  mainCount: number,
+  n: number,
   halfPatchUm: number,
   fallbackPitchUm: number
 ): number {
-  const { cxUm, cyUm, isSat, srcIndices, dotCellKey, hashNext } = ws;
-  let n = 0;
-  if (mainCount >= 2) {
-    for (let i = 0; i < m; i += 1) {
-      if (isSat[i] === 0) srcIndices[n++] = i;
-    }
-  } else {
-    for (let i = 0; i < m; i += 1) {
-      srcIndices[n++] = i;
-    }
-  }
+  const { cxUm, cyUm, srcIndices, dotCellKey, hashNext } = ws;
   if (n < 2) return fallbackPitchUm;
 
   const minDistSqThreshold = 4.0; // ignore coincident multi-pass stack repeats (< 2 um)
@@ -702,6 +908,27 @@ function measureRoiMeanPitchUmSoa(
   return validCount >= 2 ? sumDist / validCount : fallbackPitchUm;
 }
 
+function measureRoiMeanPitchUmSoa(
+  ws: RoiSoaWorkspace,
+  m: number,
+  mainCount: number,
+  halfPatchUm: number,
+  fallbackPitchUm: number
+): number {
+  const { isSat, srcIndices } = ws;
+  let n = 0;
+  if (mainCount >= 2) {
+    for (let i = 0; i < m; i += 1) {
+      if (isSat[i] === 0) srcIndices[n++] = i;
+    }
+  } else {
+    for (let i = 0; i < m; i += 1) {
+      srcIndices[n++] = i;
+    }
+  }
+  return measureRoiMeanPitchFromSrcIndices(ws, n, halfPatchUm, fallbackPitchUm);
+}
+
 /**
  * Deposits landed droplets onto a centered `128 x 128` micro-inspection patch using exact
  * volume-conserving spherical-cap kernels, classifies isolated vs coalesced droplet clusters,
@@ -733,7 +960,11 @@ export function buildLevelingSpectralField(
 
   const repVolPl = Math.max(0.2, scale1.mainDropVolumePl || 2.0);
   const repWet = substrate.evaluateDropletWetting(repVolPl, { activeConcurrencyRatio });
-  const finalEvapLossRatio = clamp(repWet.evaporationLossPct / 100, 0, 0.94);
+  const finalEvapLossRatio = clamp(
+    Math.min(1 - nonVolatileSolidsRatio, repWet.evaporationLossPct / 100),
+    0,
+    0.95
+  );
 
   const fallbackNominalPitchUm =
     context?.nominalDropSpacingUm ??
@@ -749,13 +980,17 @@ export function buildLevelingSpectralField(
       1,
       controls.passCountOverride ?? countDistinctPassesFast(dots)
     );
+  const scanFieldLengthMm =
+    controls.customFieldSizeMm &&
+    Number.isFinite(controls.customFieldSizeMm[0]) &&
+    controls.customFieldSizeMm[0] > 0
+      ? controls.customFieldSizeMm[0]
+      : substrate.scanFieldLengthMm ??
+        2 * (substrate.dieHalfX + substrate.outerKeepoutMarginXMm);
   const interPassDelayMs =
     context?.interPassDelayMs ??
     (resolvedPassCount > 1
-      ? ((2 * (substrate.dieHalfX + substrate.outerKeepoutMarginXMm)) /
-          Math.max(10, controls.scanSpeedMmS) +
-          0.24) *
-        1000
+      ? (scanFieldLengthMm / Math.max(10, controls.scanSpeedMmS) + 0.24) * 1000
       : 0);
   const interPassPinningEnabled = controls.interPassPinningEnabled !== false;
   const volatileFraction = clamp(1 - nonVolatileSolidsRatio, 0, 1);
@@ -785,10 +1020,17 @@ export function buildLevelingSpectralField(
       fallbackNominalPitchUm,
       0,
       interPassDelayMs,
-      interPassPinningLockRatio
+      interPassPinningLockRatio,
+      fallbackNominalPitchUm * Math.sqrt(resolvedPassCount),
+      resolvedPassCount,
+      interPassPinningEnabled,
+      substrate.vaporShieldingGain,
+      activeConcurrencyRatio
     );
   }
 
+  const roiCenterXUm = (controls.levelingRoiCenterMm?.[0] ?? 0) * 1000;
+  const roiCenterYUm = (controls.levelingRoiCenterMm?.[1] ?? 0) * 1000;
   let ws = roiWs;
   let m = 0;
   let maxRWetUm = 1;
@@ -805,8 +1047,8 @@ export function buildLevelingSpectralField(
         : substrate.evaluateDropletWetting(volPl, { activeConcurrencyRatio })
             .wetFootprintRadiusUm;
     if (!(rWetUm > 0.1)) continue;
-    const cxUm = d.xMm * 1000;
-    const cyUm = d.yMm * 1000;
+    const cxUm = d.xMm * 1000 - roiCenterXUm;
+    const cyUm = d.yMm * 1000 - roiCenterYUm;
     if (!Number.isFinite(cxUm) || !Number.isFinite(cyUm)) continue;
     if (
       cxUm + rWetUm < -halfPatchUm ||
@@ -848,11 +1090,17 @@ export function buildLevelingSpectralField(
       fallbackNominalPitchUm,
       0,
       interPassDelayMs,
-      interPassPinningLockRatio
+      interPassPinningLockRatio,
+      fallbackNominalPitchUm * Math.sqrt(resolvedPassCount),
+      resolvedPassCount,
+      interPassPinningEnabled,
+      substrate.vaporShieldingGain,
+      activeConcurrencyRatio
     );
   }
 
-  // O(M) zero-allocation spatial-hash Union-Find over geometric droplet footprint overlap (r_i + r_j)
+  // O(M) zero-allocation spatial-hash Union-Find over geometric droplet footprint overlap (r_i + r_j).
+  // Registered causally per pass in sequential mode so isolated early passes never peek at future passes.
   const { cxUm: roiCx, cyUm: roiCy, rWetUm: roiR, volUm3: roiVol, parent, size, rootToCid, dotCellKey, hashNext } = ws;
   for (let i = 0; i < m; i += 1) {
     parent[i] = i;
@@ -863,17 +1111,8 @@ export function buildLevelingSpectralField(
   const invUnionCell = 1 / Math.max(10, 2 * maxRWetUm);
   const hashOffset = 2048;
   SCRATCH_HASH_HEAD.fill(-1);
-  for (let i = 0; i < m; i += 1) {
-    const gx = Math.floor((roiCx[i] + halfPatchUm) * invUnionCell) + hashOffset;
-    const gy = Math.floor((roiCy[i] + halfPatchUm) * invUnionCell) + hashOffset;
-    const key = gx * 8192 + gy;
-    const slot = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663)) & GRID_HASH_MASK;
-    dotCellKey[i] = key;
-    hashNext[i] = SCRATCH_HASH_HEAD[slot];
-    SCRATCH_HASH_HEAD[slot] = i;
-  }
 
-  for (let i = 0; i < m; i += 1) {
+  const registerDropInSpatialHash = (i: number): void => {
     const ax = roiCx[i];
     const ay = roiCy[i];
     const ar = roiR[i];
@@ -889,7 +1128,7 @@ export function buildLevelingSpectralField(
         const targetKey = keyBase + ngy;
         const slot = (gxHash ^ Math.imul(ngy, 19349663)) & GRID_HASH_MASK;
         for (let j = SCRATCH_HASH_HEAD[slot]; j !== -1; j = hashNext[j]) {
-          if (j <= i || dotCellKey[j] !== targetKey) continue;
+          if (dotCellKey[j] !== targetKey) continue;
           const sumR = ar + roiR[j];
           const ddx = ax - roiCx[j];
           const ddy = ay - roiCy[j];
@@ -899,7 +1138,13 @@ export function buildLevelingSpectralField(
         }
       }
     }
-  }
+
+    const key = gx * 8192 + gy;
+    const slot = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663)) & GRID_HASH_MASK;
+    dotCellKey[i] = key;
+    hashNext[i] = SCRATCH_HASH_HEAD[slot];
+    SCRATCH_HASH_HEAD[slot] = i;
+  };
 
   // Deposit volume-conserving spherical caps & bind each wetted pixel to its droplet cluster
   const stRow = totalPixels === DEFAULT_PIXELS ? SCRATCH_ST_ROW : new Int32Array(totalPixels);
@@ -909,7 +1154,9 @@ export function buildLevelingSpectralField(
 
   let cachedCapR = -1;
   let cachedCapVol = -1;
+  let cachedCapU = 0;
   let cachedRsMinusH = 0;
+  let cachedRSphere = 0;
   let cachedRSphere2 = 0;
 
   const depositSingleDrop = (
@@ -927,18 +1174,25 @@ export function buildLevelingSpectralField(
       cachedCapR = r;
       cachedCapVol = vol;
       const u = solveHalfTangent(vol, r);
+      cachedCapU = u;
       const hApex = r * u;
       const rSphere = (r * (1 + u * u)) / Math.max(1e-8, 2 * u);
       cachedRsMinusH = rSphere - hApex;
+      cachedRSphere = rSphere;
       cachedRSphere2 = rSphere * rSphere;
     }
+    const isHydrophobic = cachedCapU > 1.0;
     const rsMinusH = cachedRsMinusH;
+    const rSphere = cachedRSphere;
     const rSphere2 = cachedRSphere2;
+    // For theta > 90 deg (u > 1), the overhanging spherical equator spans rSphere > r_contact.
+    const rDeposit = isHydrophobic ? rSphere : r;
+    const rDeposit2 = isHydrophobic ? rSphere2 : r2;
 
-    const c0 = Math.floor((cx - r + halfPatchUm) * invDxUm);
-    const c1 = Math.ceil((cx + r + halfPatchUm) * invDxUm);
-    const r0 = Math.floor((cy - r + halfPatchUm) * invDxUm);
-    const r1 = Math.ceil((cy + r + halfPatchUm) * invDxUm);
+    const c0 = Math.floor((cx - rDeposit + halfPatchUm) * invDxUm);
+    const c1 = Math.ceil((cx + rDeposit + halfPatchUm) * invDxUm);
+    const r0 = Math.floor((cy - rDeposit + halfPatchUm) * invDxUm);
+    const r1 = Math.ceil((cy + rDeposit + halfPatchUm) * invDxUm);
 
     const colSpan = c1 - c0 + 1;
     if (colSpan > scratchDx2Row.length) {
@@ -957,13 +1211,21 @@ export function buildLevelingSpectralField(
       const py = -halfPatchUm + (ry + 0.5) * dxUm;
       const dy = py - cy;
       const dy2 = dy * dy;
-      if (dy2 >= r2) continue;
+      if (dy2 >= rDeposit2) continue;
       const rowInBounds = ry >= 0 && ry < gridN;
 
       for (let k = 0; k < colSpan; k += 1) {
         const dist2 = scratchDx2Row[k] + dy2;
-        if (dist2 < r2) {
-          const w = (r2 - dist2) / (rsMinusH + Math.sqrt(Math.max(0, rSphere2 - dist2)));
+        if (dist2 < rDeposit2) {
+          const radTerm = Math.sqrt(Math.max(0, rSphere2 - dist2));
+          // For theta <= 90 deg (u <= 1, rsMinusH >= 0), use cancellation-free rationalized form.
+          // For theta > 90 deg (u > 1, rsMinusH < 0), integrate exact column thickness over full
+          // projected equator rSphere: sqrt(Rs^2 - rho^2) - rsMinusH inside contact circle, 2*sqrt(...) in overhang.
+          const w = isHydrophobic
+            ? dist2 <= r2
+              ? radTerm - rsMinusH
+              : 2 * radTerm
+            : (r2 - dist2) / (rsMinusH + radTerm);
           if (w > 0) {
             rawWeightSum += w;
             const cxI = c0 + k;
@@ -1010,6 +1272,7 @@ export function buildLevelingSpectralField(
   let h0Nm: Float32Array;
   let pixelDotOwner: Int32Array;
   let effectiveMuMpaS = muMpaS;
+  let elapsedInterPassMs = 0;
   let effectiveLockRatio = interPassPinningLockRatio;
   let passEvolutionSummary: PassLevelingStepSummary[] | undefined;
 
@@ -1027,6 +1290,7 @@ export function buildLevelingSpectralField(
       viscosityModel,
       dropCount: m,
       dropPassIndex: ws.passIdx,
+      onRegisterPassDrop: registerDropInSpatialHash,
       depositSingleDrop,
       findRoot: (x) => findRoot(parent, x),
       getRootSize: (r) => size[r],
@@ -1034,9 +1298,13 @@ export function buildLevelingSpectralField(
     h0Nm = seq.h0Nm;
     pixelDotOwner = seq.pixelDotOwner;
     effectiveMuMpaS = seq.effectiveViscosityMpaS;
+    elapsedInterPassMs = seq.elapsedInterPassMs;
     effectiveLockRatio = 0;
     passEvolutionSummary = seq.passEvolutionSummary;
   } else {
+    for (let i = 0; i < m; i += 1) {
+      registerDropInSpatialHash(i);
+    }
     h0Nm = new Float32Array(totalPixels);
     pixelDotOwner =
       totalPixels === DEFAULT_PIXELS ? SCRATCH_OWNER : new Int32Array(totalPixels);
@@ -1089,6 +1357,40 @@ export function buildLevelingSpectralField(
     halfPatchUm,
     fallbackNominalPitchUm
   );
+
+  // Only apply analytical synthetic hex scaling when the active pattern is genuinely synthetic hex;
+  // for BMP or rectangular multi-pass layouts, measure Pass-0 nearest-neighbor pitch directly via ws.passIdx.
+  const activePatternSource: SwathPatternSource = context?.patternSource ?? 'synthetic';
+  const activeLatticeMode: 'rect' | 'hex' =
+    context?.latticeMode ?? (controls.latticeMode === 'hex' ? 'hex' : 'rect');
+  let singlePassPitchUm = meanPitchUm;
+  if (resolvedPassCount > 1) {
+    if (activePatternSource === 'synthetic' && activeLatticeMode === 'hex') {
+      const hexPassPitchScale =
+        resolvedPassCount === 2 ? Math.sqrt(3) : Math.sqrt(resolvedPassCount);
+      singlePassPitchUm = meanPitchUm * hexPassPitchScale;
+    } else {
+      let minPassIdx = Infinity;
+      for (let i = 0; i < m; i += 1) {
+        if (ws.passIdx[i] < minPassIdx) minPassIdx = ws.passIdx[i];
+      }
+      let nPass0 = 0;
+      for (let i = 0; i < m; i += 1) {
+        if (ws.passIdx[i] === minPassIdx && (ws.isSat[i] === 0 || mainWetCount === 0)) {
+          ws.srcIndices[nPass0++] = i;
+        }
+      }
+      const pass0Nearest =
+        nPass0 >= 2
+          ? measureRoiMeanPitchFromSrcIndices(ws, nPass0, halfPatchUm, fallbackNominalPitchUm)
+          : fallbackNominalPitchUm;
+      const denomCount = Math.max(1, nPass0);
+      const totalBasis = mainWetCount > 0 ? mainWetCount : m;
+      const arealFactor = Math.sqrt(Math.max(1, totalBasis / denomCount));
+      singlePassPitchUm = Math.max(pass0Nearest, meanPitchUm * arealFactor);
+    }
+  }
+
   const meanWetDiameterUm =
     mainWetCount > 0
       ? mainWetDiamSumUm / mainWetCount
@@ -1108,14 +1410,21 @@ export function buildLevelingSpectralField(
     coalescenceConnectivityPct,
     gammaMnM,
     muMpaS: effectiveMuMpaS,
+    mu0MpaS: muMpaS,
+    elapsedInterPassMs,
     pinningHalfLifeMs,
     nonVolatileSolidsRatio,
     finalEvapLossRatio,
     nominalPitchUm: meanPitchUm,
     meanPitchUm,
+    singlePassPitchUm,
     meanWetDiameterUm,
     interPassDelayMs,
     interPassPinningLockRatio: effectiveLockRatio,
+    passCount: resolvedPassCount,
+    interPassPinningEnabled,
+    vaporShieldingGain: substrate.vaporShieldingGain,
+    activeConcurrencyRatio,
     passDepositionMode,
     viscosityModel,
     effectiveViscosityMpaS: effectiveMuMpaS,
@@ -1159,6 +1468,9 @@ export function evaluateLevelingAtTime(
       arealMeanDryThicknessNm: 0,
       roughnessRaNm: 0,
       peakToValleyNm: 0,
+      wetPeakToValleyNm: 0,
+      wetRoughnessRaNm: 0,
+      coalescedPeakToValleyNm: 0,
       planarizationRatioPct: 0,
       volumeConservationErrorPct: 0,
       wettedCoveragePct: 0,
@@ -1178,34 +1490,61 @@ export function evaluateLevelingAtTime(
   ) {
     wetHeightNm.set(field.h0Nm);
   } else {
+    const { mobilityFactor } = computeEffectiveMobilityFactor({
+      nonVolatileSolidsRatio: field.nonVolatileSolidsRatio,
+      passCount: field.passCount ?? 1,
+      interPassPinningEnabled: field.interPassPinningEnabled ?? true,
+      interPassPinningLockRatio: field.interPassPinningLockRatio ?? 0,
+      singlePassPitchUm: field.singlePassPitchUm ?? field.meanPitchUm,
+      meanWetDiameterUm: field.meanWetDiameterUm ?? 0,
+      interPassDelayMs: field.interPassDelayMs ?? 0,
+      pinningHalfLifeMs: field.pinningHalfLifeMs,
+      passDepositionMode: field.passDepositionMode,
+    });
+
     const useKrieger =
       field.viscosityModel === 'krieger_dougherty' &&
-      field.nonVolatileSolidsRatio < 0.9999 &&
-      Number.isFinite(safeTMs);
-    const tEffMs = useKrieger
-      ? safeTMs
-      : field.nonVolatileSolidsRatio >= 0.9999
-        ? safeTMs
-        : field.pinningHalfLifeMs *
-          (1 - Math.exp(-safeTMs / Math.max(5, field.pinningHalfLifeMs)));
+      field.nonVolatileSolidsRatio < 0.9999;
+
     const gammaSI = Math.max(1e-3, field.gammaMnM * 1e-3);
-    const evalMuMpaS = useKrieger
-      ? computeConcentrationViscosityMpaS(
-          field.muMpaS,
-          field.nonVolatileSolidsRatio,
-          1 - Math.exp(-(safeTMs * 0.5) / Math.max(5, field.pinningHalfLifeMs)),
-          field.finalEvapLossRatio
-        ).effectiveViscosityMpaS
-      : field.muMpaS;
-    const muSI = Math.max(1e-4, evalMuMpaS * 1e-3);
     const hRefSI = field.hRefNm * 1e-9;
-    const mobilityFactor = clamp(1 - 0.85 * (field.interPassPinningLockRatio ?? 0), 0.05, 1.0);
-    const bOrchard = ((gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI)) * mobilityFactor;
-    const bt = !Number.isFinite(tEffMs)
-      ? bOrchard > 0
-        ? Infinity
-        : 0
-      : bOrchard * (tEffMs * 1e-3);
+    let bt: number;
+
+    if (useKrieger) {
+      // Integrate mobility tau_eff = integral_{t0}^{t0+t} (mu0 / mu(s)) ds so bt is strictly non-decreasing
+      // and starts from elapsedInterPassMs without double-compounding Krieger-Dougherty viscosity.
+      const baseMu0MpaS = field.mu0MpaS ?? field.muMpaS;
+      const t0Ms = field.elapsedInterPassMs ?? 0;
+      const tauEffMs = integrateKriegerMobilityMs(
+        t0Ms,
+        t0Ms + safeTMs,
+        baseMu0MpaS,
+        field.nonVolatileSolidsRatio,
+        field.pinningHalfLifeMs,
+        field.finalEvapLossRatio
+      );
+      const mu0SI = Math.max(1e-4, baseMu0MpaS * 1e-3);
+      const bOrchard0 = ((gammaSI * hRefSI * hRefSI * hRefSI) / (3 * mu0SI)) * mobilityFactor;
+      bt = !Number.isFinite(tauEffMs)
+        ? bOrchard0 > 0
+          ? Infinity
+          : 0
+        : bOrchard0 * (tauEffMs * 1e-3);
+    } else {
+      // Apply mobilityFactor ONCE via bOrchard so simulated decay matches characteristicLevelingTimeMs
+      const tEffMs =
+        field.nonVolatileSolidsRatio >= 0.9999
+          ? safeTMs
+          : field.pinningHalfLifeMs *
+            (1 - Math.exp(-safeTMs / Math.max(5, field.pinningHalfLifeMs)));
+      const muSI = Math.max(1e-4, field.muMpaS * 1e-3);
+      const bOrchard = ((gammaSI * hRefSI * hRefSI * hRefSI) / (3 * muSI)) * mobilityFactor;
+      bt = !Number.isFinite(tEffMs)
+        ? bOrchard > 0
+          ? Infinity
+          : 0
+        : bOrchard * (tEffMs * 1e-3);
+    }
 
     const { spectrumRe, k4Grid } = field;
     if (!Number.isFinite(bt)) {
@@ -1266,7 +1605,9 @@ export function evaluateLevelingAtTime(
     : safeTMs > 0
       ? 1 - Math.exp(-safeTMs / Math.max(5, field.pinningHalfLifeMs))
       : 0;
-  const fEvap = clamp(field.finalEvapLossRatio * evapProgress, 0, 0.98);
+  const fEvap = dryCured
+    ? clamp(Math.max(field.finalEvapLossRatio, 1 - field.nonVolatileSolidsRatio), 0, 0.98)
+    : clamp(field.finalEvapLossRatio * evapProgress, 0, 0.98);
   const dryScale = 1 - fEvap;
 
   for (let i = 0; i < totalPixels; i += 1) {
@@ -1343,56 +1684,90 @@ export function evaluateLevelingAtTime(
 
   // Step 3: Film metrology & volume conservation checks
   const dxAreaUm2 = field.dxUm * field.dxUm;
+  const useDryMetric = dryCured || coffeeRingActive;
+  const activeHeightNm = useDryMetric ? dryHeightNm : wetHeightNm;
+
   let wettedCount = 0;
   let wetSumNm = 0;
   let drySumNm = 0;
   let coalescedCount = 0;
-  let minCoalescedNm = Infinity;
-  let maxCoalescedNm = -Infinity;
-  let maxIsolatedNm = 0;
+  let minWetWettedNm = Infinity;
+  let maxWetWettedNm = -Infinity;
+  let minActiveWettedNm = Infinity;
+  let maxActiveWettedNm = -Infinity;
+  let minActiveCoalescedNm = Infinity;
+  let maxActiveCoalescedNm = -Infinity;
+  let maxWetIsolatedNm = 0;
+  let maxActiveIsolatedNm = 0;
 
   for (let i = 0; i < totalPixels; i += 1) {
     const mask = field.clusterMask[i];
     if (mask <= 0) continue;
     const hw = wetHeightNm[i];
     const hd = dryHeightNm[i];
+    const ha = activeHeightNm[i];
     wettedCount += 1;
     wetSumNm += hw;
     drySumNm += hd;
 
+    if (hw < minWetWettedNm) minWetWettedNm = hw;
+    if (hw > maxWetWettedNm) maxWetWettedNm = hw;
+    if (ha < minActiveWettedNm) minActiveWettedNm = ha;
+    if (ha > maxActiveWettedNm) maxActiveWettedNm = ha;
+
     if (mask === 2) {
       coalescedCount += 1;
-      if (hw < minCoalescedNm) minCoalescedNm = hw;
-      if (hw > maxCoalescedNm) maxCoalescedNm = hw;
-    } else if (hw > maxIsolatedNm) {
-      maxIsolatedNm = hw;
+      if (ha < minActiveCoalescedNm) minActiveCoalescedNm = ha;
+      if (ha > maxActiveCoalescedNm) maxActiveCoalescedNm = ha;
+    } else {
+      if (hw > maxWetIsolatedNm) maxWetIsolatedNm = hw;
+      if (ha > maxActiveIsolatedNm) maxActiveIsolatedNm = ha;
     }
   }
 
   const meanWetThicknessNm = wettedCount > 0 ? wetSumNm / wettedCount : 0;
   const meanDryThicknessNm = wettedCount > 0 ? drySumNm / wettedCount : 0;
+  const activeMeanThicknessNm = useDryMetric ? meanDryThicknessNm : meanWetThicknessNm;
   const arealMeanWetThicknessNm = totalPixels > 0 ? wetSumNm / totalPixels : 0;
   const arealMeanDryThicknessNm = totalPixels > 0 ? drySumNm / totalPixels : 0;
 
-  let absDevSumNm = 0;
+  let absDevWetSumNm = 0;
+  let absDevActiveSumNm = 0;
   for (let i = 0; i < totalPixels; i += 1) {
     if (field.clusterMask[i] > 0) {
-      absDevSumNm += Math.abs(wetHeightNm[i] - meanWetThicknessNm);
+      absDevWetSumNm += Math.abs(wetHeightNm[i] - meanWetThicknessNm);
+      absDevActiveSumNm += Math.abs(activeHeightNm[i] - activeMeanThicknessNm);
     }
   }
-  const roughnessRaNm = wettedCount > 0 ? absDevSumNm / wettedCount : 0;
+  const wetRoughnessRaNm = wettedCount > 0 ? absDevWetSumNm / wettedCount : 0;
+  const roughnessRaNm = wettedCount > 0 ? absDevActiveSumNm / wettedCount : 0;
+
+  // Compute PV over the same wetted domain (mask > 0) as Ra so Ra <= 0.5 * PV always holds,
+  // while also exposing coalescedPeakToValleyNm (mask === 2) and wet-field metrics explicitly.
+  const wetPeakToValleyNm =
+    field.filmRegime === 'isolated_pinned_caps'
+      ? maxWetIsolatedNm
+      : wettedCount > 0 && maxWetWettedNm >= minWetWettedNm
+        ? maxWetWettedNm - minWetWettedNm
+        : 0;
 
   const peakToValleyNm =
     field.filmRegime === 'isolated_pinned_caps'
-      ? maxIsolatedNm
-      : coalescedCount > 0 && maxCoalescedNm >= minCoalescedNm
-        ? maxCoalescedNm - minCoalescedNm
+      ? maxActiveIsolatedNm
+      : wettedCount > 0 && maxActiveWettedNm >= minActiveWettedNm
+        ? maxActiveWettedNm - minActiveWettedNm
         : 0;
 
+  const coalescedPeakToValleyNm =
+    coalescedCount > 0 && maxActiveCoalescedNm >= minActiveCoalescedNm
+      ? maxActiveCoalescedNm - minActiveCoalescedNm
+      : 0;
+
+  const refInitialPvNm = useDryMetric ? field.initialPvNm * dryScale : field.initialPvNm;
   const planarizationRatioPct =
-    field.filmRegime === 'isolated_pinned_caps' || field.initialPvNm <= 1e-6
+    field.filmRegime === 'isolated_pinned_caps' || refInitialPvNm <= 1e-6
       ? 0
-      : clamp((1 - peakToValleyNm / field.initialPvNm) * 100, 0, 100);
+      : clamp((1 - peakToValleyNm / refInitialPvNm) * 100, 0, 100);
 
   const wetVolumeUm3 = wetSumNm * 1e-3 * dxAreaUm2;
   const dryVolumeUm3 = drySumNm * 1e-3 * dxAreaUm2;
@@ -1422,6 +1797,9 @@ export function evaluateLevelingAtTime(
     arealMeanDryThicknessNm,
     roughnessRaNm,
     peakToValleyNm,
+    wetPeakToValleyNm,
+    wetRoughnessRaNm,
+    coalescedPeakToValleyNm,
     planarizationRatioPct,
     volumeConservationErrorPct,
     wettedCoveragePct: field.wettedCoveragePct,

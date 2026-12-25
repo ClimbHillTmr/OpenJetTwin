@@ -22,9 +22,52 @@ interface ParityBucketStats {
   sumFlightTimeUs: number;
 }
 
-interface DirectionDpdPair {
-  even: ParityBucketStats;
-  odd: ParityBucketStats;
+interface RowDirectionBucket {
+  byRow: Map<number, ParityBucketStats>;
+}
+
+function emptyRowDirectionBucket(): RowDirectionBucket {
+  return { byRow: new Map<number, ParityBucketStats>() };
+}
+
+function addToRowBucket(
+  dirBucket: RowDirectionBucket,
+  row: number,
+  corrDxUm: number,
+  volPl: number,
+  gapMm: number,
+  flightTimeUs: number
+): void {
+  let stats = dirBucket.byRow.get(row);
+  if (!stats) {
+    stats = emptyStats();
+    dirBucket.byRow.set(row, stats);
+  }
+  stats.count += 1;
+  stats.sumDxUm += corrDxUm;
+  stats.sumVolPl += volPl;
+  stats.sumGapMm += gapMm;
+  stats.sumFlightTimeUs += flightTimeUs;
+}
+
+function regressSlope(points: readonly [number, number][]): number | null {
+  if (points.length < 2) return null;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    sumX += points[i][0];
+    sumY += points[i][1];
+  }
+  const meanX = sumX / points.length;
+  const meanY = sumY / points.length;
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    const dx = points[i][0] - meanX;
+    num += dx * (points[i][1] - meanY);
+    den += dx * dx;
+  }
+  return den > 1e-12 ? num / den : null;
 }
 
 function emptyStats(): ParityBucketStats {
@@ -123,7 +166,8 @@ export function solveInverseMetrologyCalibration(
   scale2: Scale2ManifoldResult,
   scale4: Scale4BallisticsResult,
   stageWindow: StageMotionWindowResult,
-  triggerSync: TriggerSyncResult
+  triggerSync: TriggerSyncResult,
+  effectiveDriveVoltageV: number = preset.waveform.drive_voltage_v
 ): MetrologyCalibrationReport {
   const rows = Math.max(1, preset.geometry.rows);
   const activeRows = Math.max(1, scale2.activeRowCount);
@@ -225,14 +269,12 @@ export function solveInverseMetrologyCalibration(
     ? pCosUm + measuredYPitchSplitUm
     : scale4.oddEvenPitchPairUm[1];
 
-  // 2. Partition X-residuals by (direction, dpd, parity-row), subtracting inverted geometric yaw X-tilt
+  // 2. Partition X-residuals by (direction, dpd, physical row), subtracting inverted geometric yaw X-tilt
   const cvCount = useHealthyOnly ? healthyCvCount : allCvCount;
   const useCvFilter = checkCv && cvCount >= 16;
 
-  const plusByDpd = new Map<number, DirectionDpdPair>();
-  const minusByDpd = new Map<number, DirectionDpdPair>();
-  const plusPairs: (DirectionDpdPair | undefined)[] = new Array(8);
-  const minusPairs: (DirectionDpdPair | undefined)[] = new Array(8);
+  const plusByDpd = new Map<number, RowDirectionBucket>();
+  const minusByDpd = new Map<number, RowDirectionBucket>();
   let hasEvenRowDots = false;
   let hasOddRowDots = false;
 
@@ -281,39 +323,41 @@ export function solveInverseMetrologyCalibration(
     const corrDxUm =
       (d.xMm - d.nominalXMm) * 1000 - estYawXShiftUm - estPhaseSlantUm;
 
-    let pair: DirectionDpdPair | undefined;
-    if (d.dpd >= 0 && d.dpd <= 6) {
-      const arr = isPlus ? plusPairs : minusPairs;
-      pair = arr[d.dpd];
-      if (!pair) {
-        pair = { even: emptyStats(), odd: emptyStats() };
-        arr[d.dpd] = pair;
-        (isPlus ? plusByDpd : minusByDpd).set(d.dpd, pair);
-      }
-    } else {
-      const targetMap = isPlus ? plusByDpd : minusByDpd;
-      pair = targetMap.get(d.dpd);
-      if (!pair) {
-        pair = { even: emptyStats(), odd: emptyStats() };
-        targetMap.set(d.dpd, pair);
-      }
+    const targetMap = isPlus ? plusByDpd : minusByDpd;
+    let dirBucket = targetMap.get(d.dpd);
+    if (!dirBucket) {
+      dirBucket = emptyRowDirectionBucket();
+      targetMap.set(d.dpd, dirBucket);
     }
-    const isOdd = d.row % 2 === 1;
-    if (isOdd) hasOddRowDots = true;
+    if (rowBucket % 2 === 1) hasOddRowDots = true;
     else hasEvenRowDots = true;
 
-    const bucket = isOdd ? pair.odd : pair.even;
-    bucket.count += 1;
-    bucket.sumDxUm += corrDxUm;
-    bucket.sumVolPl += d.volumePl;
-    bucket.sumGapMm += d.standoffGapMm;
-    bucket.sumFlightTimeUs += d.flightTimeUs;
+    addToRowBucket(
+      dirBucket,
+      rowBucket,
+      corrDxUm,
+      d.volumePl,
+      d.standoffGapMm,
+      d.flightTimeUs
+    );
   }
 
   let identifiability: MetrologyCalibrationReport['identifiability'] = 'insufficient_data';
   let recommendedRowDelayTrimUm = 0;
   let recommendedInterRowVelTrimDeltaPct = 0;
   let recommendedRow1VoltageTrimDeltaV = 0;
+
+  const hasEvenAndOddRows = (b: RowDirectionBucket | undefined): boolean => {
+    if (!b || b.byRow.size < 2) return false;
+    let hasE = false;
+    let hasO = false;
+    for (const [r, st] of b.byRow.entries()) {
+      if (st.count <= 0) continue;
+      if (r % 2 === 1) hasO = true;
+      else hasE = true;
+    }
+    return hasE && hasO;
+  };
 
   if (
     activeRows > 1 &&
@@ -324,18 +368,23 @@ export function solveInverseMetrologyCalibration(
     hasOddRowDots
   ) {
     const validPlusDpds: number[] = [];
-    for (const [dpd, p] of plusByDpd.entries()) {
-      if (p.even.count > 0 && p.odd.count > 0) validPlusDpds.push(dpd);
+    for (const [dpd, b] of plusByDpd.entries()) {
+      if (hasEvenAndOddRows(b)) validPlusDpds.push(dpd);
     }
     const validMinusDpds: number[] = [];
-    for (const [dpd, m] of minusByDpd.entries()) {
-      if (m.even.count > 0 && m.odd.count > 0) validMinusDpds.push(dpd);
+    for (const [dpd, b] of minusByDpd.entries()) {
+      if (hasEvenAndOddRows(b)) validMinusDpds.push(dpd);
     }
 
     const matchedDpds = validPlusDpds.filter((dpd) => {
-      const m = minusByDpd.get(dpd);
-      return m !== undefined && m.even.count > 0 && m.odd.count > 0;
+      const mb = minusByDpd.get(dpd);
+      return hasEvenAndOddRows(mb);
     });
+
+    const driveVForTrim =
+      Number.isFinite(effectiveDriveVoltageV) && effectiveDriveVoltageV > 0
+        ? effectiveDriveVoltageV
+        : preset.waveform.drive_voltage_v;
 
     if (matchedDpds.length > 0) {
       identifiability = 'full_bidirectional';
@@ -344,18 +393,64 @@ export function solveInverseMetrologyCalibration(
       let dvWeightedSum = 0;
 
       for (const dpd of matchedDpds) {
-        const p = plusByDpd.get(dpd)!;
-        const m = minusByDpd.get(dpd)!;
-        const deltaPlus = p.odd.sumDxUm / p.odd.count - p.even.sumDxUm / p.even.count;
-        const deltaMinus = m.odd.sumDxUm / m.odd.count - m.even.sumDxUm / m.even.count;
+        const pb = plusByDpd.get(dpd)!;
+        const mb = minusByDpd.get(dpd)!;
 
-        const symUm = 0.5 * (deltaPlus + deltaMinus) - symEncoderBiasUm;
-        const antiUm = 0.5 * (deltaPlus - deltaMinus) - antiEncoderBiasUm;
+        // Per-row symmetric and antisymmetric means work for BOTH even-row (2,4,6,8)
+        // and odd-row (3,5,7) heads without row-count imbalance or odd/even symmetry cancellation.
+        const symPoints: [number, number][] = [];
+        let antiOddSum = 0;
+        let antiOddRows = 0;
+        let antiEvenSum = 0;
+        let antiEvenRows = 0;
+        let evenDotCount = 0;
+        let evenVolSum = 0;
+        let evenGapSum = 0;
+        let evenTfSum = 0;
+        let minRowCount = Infinity;
 
-        const evenCount = p.even.count + m.even.count;
-        const volEven = (p.even.sumVolPl + m.even.sumVolPl) / evenCount;
-        const gapEven = (p.even.sumGapMm + m.even.sumGapMm) / evenCount;
-        const tfEven = (p.even.sumFlightTimeUs + m.even.sumFlightTimeUs) / evenCount;
+        for (const [r, pSt] of pb.byRow.entries()) {
+          const mSt = mb.byRow.get(r);
+          if (!mSt || pSt.count <= 0 || mSt.count <= 0) continue;
+          const centeredRow = r - halfRowsM1;
+          const meanPlus = pSt.sumDxUm / pSt.count;
+          const meanMinus = mSt.sumDxUm / mSt.count;
+          const symRowUm = 0.5 * (meanPlus + meanMinus);
+          const antiRowUm = 0.5 * (meanPlus - meanMinus) - centeredRow * antiEncoderBiasUm;
+
+          symPoints.push([centeredRow, symRowUm]);
+          if (r % 2 === 1) {
+            antiOddSum += antiRowUm;
+            antiOddRows += 1;
+          } else {
+            antiEvenSum += antiRowUm;
+            antiEvenRows += 1;
+            evenDotCount += pSt.count + mSt.count;
+            evenVolSum += pSt.sumVolPl + mSt.sumVolPl;
+            evenGapSum += pSt.sumGapMm + mSt.sumGapMm;
+            evenTfSum += pSt.sumFlightTimeUs + mSt.sumFlightTimeUs;
+          }
+          const rc = Math.min(pSt.count, mSt.count);
+          if (rc < minRowCount) minRowCount = rc;
+        }
+
+        const symSlope = regressSlope(symPoints);
+        if (
+          symSlope === null ||
+          antiOddRows === 0 ||
+          antiEvenRows === 0 ||
+          evenDotCount === 0 ||
+          !Number.isFinite(minRowCount)
+        ) {
+          continue;
+        }
+
+        const symUm = symSlope - symEncoderBiasUm;
+        const antiUm = antiOddSum / antiOddRows - antiEvenSum / antiEvenRows;
+
+        const volEven = evenVolSum / evenDotCount;
+        const gapEven = evenGapSum / evenDotCount;
+        const tfEven = evenTfSum / evenDotCount;
         const vEvenEst = estimateLaunchVelocityMS(
           volEven,
           gapEven,
@@ -373,7 +468,7 @@ export function solveInverseMetrologyCalibration(
           antiUm
         );
 
-        const w = Math.min(p.even.count, p.odd.count, m.even.count, m.odd.count);
+        const w = minRowCount;
         weightSum += w;
         symWeightedSum += w * symUm;
         dvWeightedSum += w * dvPctEst;
@@ -387,7 +482,7 @@ export function solveInverseMetrologyCalibration(
         recommendedRow1VoltageTrimDeltaV = finiteOrZero(
           invertRow1VoltageTrimV(
             estInterRowVelPct,
-            preset.waveform.drive_voltage_v,
+            driveVForTrim,
             preset.waveform.threshold_voltage_v
           )
         );
@@ -395,68 +490,124 @@ export function solveInverseMetrologyCalibration(
     } else if (validPlusDpds.length > 0 && validMinusDpds.length > 0) {
       // Both directions exist at non-overlapping dpd levels: decouple via flight sensitivity K(dpd)
       identifiability = 'full_bidirectional';
-      const bestPlusDpd = validPlusDpds.sort((a, b) => {
-        const pa = plusByDpd.get(a)!;
-        const pb = plusByDpd.get(b)!;
-        return Math.min(pb.even.count, pb.odd.count) - Math.min(pa.even.count, pa.odd.count);
-      })[0];
-      const bestMinusDpd = validMinusDpds.sort((a, b) => {
-        const ma = minusByDpd.get(a)!;
-        const mb = minusByDpd.get(b)!;
-        return Math.min(mb.even.count, mb.odd.count) - Math.min(ma.even.count, ma.odd.count);
-      })[0];
+      const bucketMinCount = (b: RowDirectionBucket): number => {
+        let minC = Infinity;
+        for (const st of b.byRow.values()) {
+          if (st.count > 0 && st.count < minC) minC = st.count;
+        }
+        return Number.isFinite(minC) ? minC : 0;
+      };
+      const bestPlusDpd = validPlusDpds.sort(
+        (a, b) => bucketMinCount(minusByDpd.get(b) ?? plusByDpd.get(b)!) - bucketMinCount(plusByDpd.get(a)!)
+      )[0];
+      const bestMinusDpd = validMinusDpds.sort(
+        (a, b) => bucketMinCount(minusByDpd.get(b)!) - bucketMinCount(minusByDpd.get(a)!)
+      )[0];
 
-      const p = plusByDpd.get(bestPlusDpd)!;
-      const m = minusByDpd.get(bestMinusDpd)!;
-      const deltaPlus = p.odd.sumDxUm / p.odd.count - p.even.sumDxUm / p.even.count;
-      const deltaMinus = m.odd.sumDxUm / m.odd.count - m.even.sumDxUm / m.even.count;
+      const pb = plusByDpd.get(bestPlusDpd)!;
+      const mb = minusByDpd.get(bestMinusDpd)!;
 
+      // Estimate velocity sensitivity K(dpd) from even rows in each direction
+      const summarizeEven = (b: RowDirectionBucket) => {
+        let cnt = 0;
+        let vol = 0;
+        let gap = 0;
+        let tf = 0;
+        for (const [r, st] of b.byRow.entries()) {
+          if (r % 2 === 0 && st.count > 0) {
+            cnt += st.count;
+            vol += st.sumVolPl;
+            gap += st.sumGapMm;
+            tf += st.sumFlightTimeUs;
+          }
+        }
+        return {
+          vol: cnt > 0 ? vol / cnt : 2.0,
+          gap: cnt > 0 ? gap / cnt : 1.0,
+          tf: cnt > 0 ? tf / cnt : 200,
+        };
+      };
+      const pEven = summarizeEven(pb);
+      const mEven = summarizeEven(mb);
       const vPlusEst = estimateLaunchVelocityMS(
-        p.even.sumVolPl / p.even.count,
-        p.even.sumGapMm / p.even.count,
-        p.even.sumFlightTimeUs / p.even.count,
+        pEven.vol,
+        pEven.gap,
+        pEven.tf,
         scanSpeedMmS,
         rho,
         fallbackVelMS
       );
       const kPlus = computeAeroLagSensitivityUmPerPct(
-        p.even.sumVolPl / p.even.count,
+        pEven.vol,
         vPlusEst,
-        p.even.sumGapMm / p.even.count,
+        pEven.gap,
         scanSpeedMmS,
         rho
       );
       const vMinusEst = estimateLaunchVelocityMS(
-        m.even.sumVolPl / m.even.count,
-        m.even.sumGapMm / m.even.count,
-        m.even.sumFlightTimeUs / m.even.count,
+        mEven.vol,
+        mEven.gap,
+        mEven.tf,
         scanSpeedMmS,
         rho,
         fallbackVelMS
       );
       const kMinus = computeAeroLagSensitivityUmPerPct(
-        m.even.sumVolPl / m.even.count,
+        mEven.vol,
         vMinusEst,
-        m.even.sumGapMm / m.even.count,
+        mEven.gap,
         scanSpeedMmS,
         rho
       );
 
-      const rp = deltaPlus - symEncoderBiasUm - antiEncoderBiasUm;
-      const rm = deltaMinus - symEncoderBiasUm + antiEncoderBiasUm;
+      // Compute per-row combined residual eliminating rowTimingTrimUm from anti-lag and vice versa
       const kSum = kPlus + kMinus;
       if (Math.abs(kSum) > 1e-6) {
-        const estInterRowVelPct = (rp - rm) / kSum;
-        const estRowTimingTrimUm = (kMinus * rp + kPlus * rm) / kSum;
-        recommendedRowDelayTrimUm = finiteOrZero(-estRowTimingTrimUm);
-        recommendedInterRowVelTrimDeltaPct = finiteOrZero(-estInterRowVelPct);
-        recommendedRow1VoltageTrimDeltaV = finiteOrZero(
-          invertRow1VoltageTrimV(
-            estInterRowVelPct,
-            preset.waveform.drive_voltage_v,
-            preset.waveform.threshold_voltage_v
-          )
-        );
+        const symPoints: [number, number][] = [];
+        let antiOddSum = 0;
+        let antiOddRows = 0;
+        let antiEvenSum = 0;
+        let antiEvenRows = 0;
+
+        for (const [r, pSt] of pb.byRow.entries()) {
+          const mSt = mb.byRow.get(r);
+          if (!mSt || pSt.count <= 0 || mSt.count <= 0) continue;
+          const centeredRow = r - halfRowsM1;
+          const rp =
+            pSt.sumDxUm / pSt.count -
+            centeredRow * (symEncoderBiasUm + antiEncoderBiasUm);
+          const rm =
+            mSt.sumDxUm / mSt.count -
+            centeredRow * (symEncoderBiasUm - antiEncoderBiasUm);
+          // Weighted linear combination eliminates odd-row velocity lag k*dv:
+          // (kMinus * rp + kPlus * rm) / kSum = c_base + centeredRow * rowTimingTrimUm
+          symPoints.push([centeredRow, (kMinus * rp + kPlus * rm) / kSum]);
+          // Difference eliminates centeredRow * rowTimingTrimUm:
+          // (rp - rm) / kSum = c_anti + (r % 2 === 1 ? dvPct : 0)
+          const antiDv = (rp - rm) / kSum;
+          if (r % 2 === 1) {
+            antiOddSum += antiDv;
+            antiOddRows += 1;
+          } else {
+            antiEvenSum += antiDv;
+            antiEvenRows += 1;
+          }
+        }
+
+        const symSlope = regressSlope(symPoints);
+        if (symSlope !== null && antiOddRows > 0 && antiEvenRows > 0) {
+          const estRowTimingTrimUm = symSlope;
+          const estInterRowVelPct = antiOddSum / antiOddRows - antiEvenSum / antiEvenRows;
+          recommendedRowDelayTrimUm = finiteOrZero(-estRowTimingTrimUm);
+          recommendedInterRowVelTrimDeltaPct = finiteOrZero(-estInterRowVelPct);
+          recommendedRow1VoltageTrimDeltaV = finiteOrZero(
+            invertRow1VoltageTrimV(
+              estInterRowVelPct,
+              driveVForTrim,
+              preset.waveform.threshold_voltage_v
+            )
+          );
+        }
       }
     } else if (validPlusDpds.length > 0 || validMinusDpds.length > 0) {
       identifiability = 'unidirectional_ambiguous';

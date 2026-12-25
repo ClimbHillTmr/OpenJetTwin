@@ -21,6 +21,7 @@ import type {
   StrategyTag,
   TwinControlState,
 } from '../contracts/index.ts';
+import { maxDpdForBpp } from '../domains/sharedPrimitives.ts';
 
 /**
  * Pure headless factory building a default `TwinControlState` from any validated
@@ -30,15 +31,24 @@ export function createHeadlessControlsFromPreset(
   preset: PrintheadPreset,
   strategy: StrategyTag = 'hybrid_edge_lock'
 ): TwinControlState {
+  const bppMode: BppMode =
+    strategy === 'fine_multipass' ? 1 : (preset.waveform.bpp_mode || 2);
+  const maxAllowedDpd = maxDpdForBpp(bppMode, preset.waveform.palette_dpd);
+
   const defaultDpd =
     strategy === 'fine_multipass'
       ? 1
       : strategy === 'fast_singlepass'
-        ? 3
-        : (Math.min(6, Math.max(1, preset.waveform.default_dpd || 2)) as DpdLevel);
+        ? Math.min(3, maxAllowedDpd)
+        : Math.min(maxAllowedDpd, Math.max(1, preset.waveform.default_dpd || 2));
 
-  const bppMode: BppMode =
-    strategy === 'fine_multipass' ? 1 : (preset.waveform.bpp_mode || 2);
+  const dpd = (
+    bppMode === 1
+      ? 1
+      : strategy === 'hybrid_edge_lock'
+        ? Math.min(maxAllowedDpd, Math.max(2, preset.waveform.default_dpd || 2))
+        : defaultDpd
+  ) as DpdLevel;
 
   return {
     presetId: preset.preset_id,
@@ -47,7 +57,7 @@ export function createHeadlessControlsFromPreset(
     driveVoltageV: preset.waveform.drive_voltage_v,
     pulseWidthNs: preset.waveform.pulse_width_ns,
     subpulsePeriodNs: preset.waveform.subpulse_period_ns,
-    dpd: strategy === 'hybrid_edge_lock' ? 2 : defaultDpd,
+    dpd,
     bppMode,
     viscosityMpaS: preset.fluid.viscosity_mpa_s,
     surfaceTensionMnM: preset.fluid.surface_tension_mn_m,

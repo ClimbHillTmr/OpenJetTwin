@@ -41,6 +41,7 @@ import {
   fft1dRadix2,
   idct1d,
   idct2d,
+  integrateKriegerMobilityMs,
   runSequentialMultiPassLeveling,
 } from './leveling/index.ts';
 import {
@@ -132,6 +133,7 @@ export {
   idct1d,
   idct2d,
   integrateDropletBallistics,
+  integrateKriegerMobilityMs,
   LIST_SUBSTRATE_PRESETS,
   mapBmpPixelToDpd,
   maxDpdForBpp,
@@ -257,7 +259,8 @@ export function solveCoupledTwin(
     scale2,
     scale4,
     stageWindow,
-    triggerSync
+    triggerSync,
+    scale1.effectiveDriveVoltageV
   );
   const envelope = evaluateCapabilityEnvelope(
     controls,
@@ -277,7 +280,7 @@ export function solveCoupledTwin(
   );
 
   const levelingField = buildLevelingSpectralField(
-    scale4.dots,
+    scale4.levelingRoiDots ?? scale4.dots,
     preset,
     controls,
     substrate,
@@ -288,6 +291,8 @@ export function solveCoupledTwin(
       interPassDelayMs: scale4.interPassDelayS * 1000,
       nominalDropSpacingUm: swathPlan.nominalDropSpacingUm,
       meanWetDiameterUm: 2 * scale4.wetFootprintRadiusUm,
+      patternSource: swathPlan.patternSource,
+      latticeMode: swathPlan.latticeMode,
     }
   );
 

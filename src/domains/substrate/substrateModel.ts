@@ -28,8 +28,22 @@ export function getSubstrateGeometry(controls: TwinControlState): SubstrateField
     2.5
   );
   const vaporShieldingEnabled = controls.vaporShieldingEnabled ?? true;
-  const vaporShieldingGain = vaporShieldingEnabled ? preset.vaporShieldingGain : 0;
-  const pinningHalfLifeMs = preset.pinningHalfLifeMs;
+  const vaporShieldingGain = vaporShieldingEnabled
+    ? clamp(controls.vaporShieldingGain ?? preset.vaporShieldingGain, 0, 1)
+    : 0;
+  const pinningHalfLifeMs = clamp(
+    controls.pinningHalfLifeMs ?? preset.pinningHalfLifeMs,
+    5,
+    10000
+  );
+
+  const customFieldSizeMm = controls.customFieldSizeMm;
+  const scanFieldLengthMm =
+    customFieldSizeMm &&
+    Number.isFinite(customFieldSizeMm[0]) &&
+    customFieldSizeMm[0] > 0
+      ? customFieldSizeMm[0]
+      : undefined;
 
   const fieldHalfX = 5.0;
   const fieldHalfY = 4.0;
@@ -66,6 +80,8 @@ export function getSubstrateGeometry(controls: TwinControlState): SubstrateField
     vaporShieldingEnabled,
     fieldHalfX,
     fieldHalfY,
+    customFieldSizeMm,
+    scanFieldLengthMm,
     dieHalfX,
     dieHalfY,
     collarWidthMm,

@@ -28,7 +28,7 @@ export function solveStageMotionWindow(
   const turnaroundOverheadS = 0.24;
 
   const accelRampDistanceMm = (scanSpeedMmS * scanSpeedMmS) / (2 * stageAccelMmS2);
-  const rampDurationPerPassMs = (2 * (scanSpeedMmS / stageAccelMmS2)) * 1000;
+  const nominalRampDurationPerPassMs = (2 * (scanSpeedMmS / stageAccelMmS2)) * 1000;
   const availableKeepoutRunupMm = targetBounds.outerKeepoutMarginXMm;
   const isConstantVelocityCleared = availableKeepoutRunupMm + 1e-6 >= accelRampDistanceMm;
 
@@ -57,15 +57,22 @@ export function solveStageMotionWindow(
   const oddEvenPitchPairUm: [number, number] = [pNarrowUm, pWideUm];
   const swathXTiltPeakUm = targetBounds.dieHalfY * 1000 * Math.abs(sinYaw);
 
-  const fieldLengthMm = Math.max(
-    12.0,
-    2 * (targetBounds.dieHalfX + targetBounds.outerKeepoutMarginXMm)
-  );
+  const physicalStrokeLengthMm = 2 * trajectory.turnaroundHalfSpanMm;
+  const fieldLengthMm =
+    targetBounds.scanFieldLengthMm !== undefined &&
+    Number.isFinite(targetBounds.scanFieldLengthMm) &&
+    targetBounds.scanFieldLengthMm > 0
+      ? Math.max(physicalStrokeLengthMm, targetBounds.scanFieldLengthMm)
+      : physicalStrokeLengthMm;
   const passTraverseTimeS =
     fieldLengthMm >= 2 * accelRampDistanceMm
-      ? rampDurationPerPassMs / 1000 +
+      ? nominalRampDurationPerPassMs / 1000 +
         (fieldLengthMm - 2 * accelRampDistanceMm) / scanSpeedMmS
       : 2 * Math.sqrt(fieldLengthMm / stageAccelMmS2);
+  const rampDurationPerPassMs = Math.min(
+    nominalRampDurationPerPassMs,
+    passTraverseTimeS * 1000
+  );
   const fieldCycleTimeS =
     passCount * (passTraverseTimeS + turnaroundOverheadS);
 

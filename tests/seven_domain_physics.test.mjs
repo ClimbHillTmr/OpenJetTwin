@@ -525,3 +525,126 @@ test('Phase 3A (2D Flight Trajectory Sampler): matches integrateDropletBallistic
   assert.ok(endPt.vzMS < trajLow.mainPath[trajLow.mainPath.length - 1].vzMS);
   assert.ok(trajHigh.satelliteLagDeltaUm > trajLow.satelliteLagDeltaUm * 4.0);
 });
+
+test('P0-3, P1-6, P1-8, P2-12, P2-15, P2-16, P3-17, P3-18 & Prototype Safety Regressions', async () => {
+  const {
+    createHeadlessControlsFromPreset,
+    integrateDropletBallistics,
+    solveStageMotionWindow,
+    getSubstrateGeometry,
+  } = await import('../src/core/index.ts');
+
+  // P0-3: totalFlowRateNlS uses 1e-3 (pL/s -> nL/s), matching sum(V_pL * f_Hz * 1e-3)
+  const snap400 = solveCoupledTwin(
+    generic400Preset,
+    createHeadlessControlsFromPreset(generic400Preset, 'hybrid_edge_lock')
+  );
+  const fireFreqHz = snap400.triggerSync.actualReqFreqKhz * 1000;
+  const expectedFlowNlS = snap400.scale2.nozzles
+    .filter((n) => n.active && !n.isMisfire && n.effectiveVolumePl > 0)
+    .reduce((acc, n) => acc + n.effectiveVolumePl * fireFreqHz * 1e-3, 0);
+  assert.ok(
+    Math.abs(snap400.scale2.totalFlowRateNlS - expectedFlowNlS) < 1e-3,
+    `Expected totalFlowRateNlS ~ ${expectedFlowNlS.toFixed(3)} nL/s, got ${snap400.scale2.totalFlowRateNlS.toFixed(3)}`
+  );
+  assert.ok(snap400.scale2.totalFlowRateNlS > 1000);
+
+  // P1-6: Strong negative meniscus pressure driving v1Pl -> 0 must halt jetting (zero phantom 0 pL jetting)
+  const snapNegMeniscus = solveCoupledTwin(
+    generic400Preset,
+    buildControls(generic400Preset, { meniscusPressureMbar: -55 })
+  );
+  assert.equal(snapNegMeniscus.scale1.isJetting, false);
+  assert.equal(snapNegMeniscus.scale1.initialVelocityMS, 0);
+  assert.equal(snapNegMeniscus.scale1.mainDropVolumePl, 0);
+  assert.equal(snapNegMeniscus.scale4.dots.length, 0);
+
+  // P1-8: Evaporation mass conservation (dryVolumePl >= wetVolumePl * solids even at long open cure delay)
+  const evapStress = evaluateSubstrateDropletWetting({
+    wetVolumePl: 10.0,
+    contactAngleDeg: 2.0,
+    nonVolatileSolidsRatio: 0.5,
+    precursorSuperspreadGain: 1.0,
+    vaporShieldingGain: 0.0,
+    pinningHalfLifeMs: 60,
+    activeConcurrencyRatio: 0.0,
+    openCureDelayS: 4.5,
+  });
+  assert.ok(
+    evapStress.dryVolumePl >= 10.0 * 0.5 - 1e-9,
+    `Solids mass violated: dryVolumePl=${evapStress.dryVolumePl} < 5.0 pL`
+  );
+  assert.ok(evapStress.evaporationLossPct <= 50.0 + 1e-9);
+
+  // P2-12: Remove -0.25 m/s artificial floor; low-momentum misting droplet decelerates & flags stalled
+  const mist = integrateDropletBallistics(0.3, 0.2, 3.0, 120, 1040);
+  assert.ok(mist.impactVelMS < 0.2, `Expected misting drop to decelerate below 0.2 m/s, got ${mist.impactVelMS}`);
+  assert.equal(mist.stalled, true);
+
+  // P2-15: regime vs isJetting alignment (Oh > 1 => too_viscous AND isJetting === false; Z > 14 => satellite_breakup)
+  const tooVisc = solveScale1Acoustics(
+    generic400Preset,
+    buildControls(generic400Preset, { viscosityMpaS: 26.5, driveVoltageV: 32.0 })
+  );
+  assert.ok(tooVisc.ohnesorge > 1.0);
+  assert.equal(tooVisc.regime, 'too_viscous');
+  assert.equal(tooVisc.isJetting, false);
+  assert.equal(tooVisc.mainDropVolumePl, 0);
+
+  const highZ = solveScale1Acoustics(
+    generic400Preset,
+    buildControls(generic400Preset, { viscosityMpaS: 1.6, surfaceTensionMnM: 36.0 })
+  );
+  assert.ok(highZ.zNumber > 14.0);
+  assert.equal(highZ.regime, 'satellite_breakup');
+  assert.equal(highZ.hasSatellite, true);
+
+  // P3-18: Sub-micron nozzle_radius_um must not spuriously shrink drop volume via dead orificeAreaRatio
+  const subMicronPreset = buildShearReferencePreset({
+    geometry: { nozzle_radius_um: 0.5 },
+    waveform: { nominal_base_velocity_m_s: 20.0, nominal_base_drop_pl: 2.5 },
+  });
+  const subMicronS1 = solveScale1Acoustics(subMicronPreset, buildControls(subMicronPreset));
+  assert.equal(subMicronS1.isJetting, true);
+  assert.ok(
+    Math.abs(subMicronS1.baseDropVolumePl - 2.5) < 0.1,
+    `Expected ~2.5 pL without spurious orificeAreaRatio R^2 shrink, got ${subMicronS1.baseDropVolumePl}`
+  );
+
+  // P2-16: phaseSlotDurationUs SSOT parity between Scale 2 and Trigger on preset without tdm_segments
+  const preset300 = JSON.parse(
+    fs.readFileSync(
+      new URL('../presets/generic_300npi_functional_8pl.json', import.meta.url),
+      'utf8'
+    )
+  );
+  const snap300 = solveCoupledTwin(
+    preset300,
+    buildControls(preset300, { bppMode: 1, dpd: 3 })
+  );
+  assert.ok(
+    Math.abs(snap300.scale2.phaseSlotDurationUs - snap300.triggerSync.phaseSlotDurationUs) < 1e-9,
+    `phaseSlotDurationUs desync: scale2=${snap300.scale2.phaseSlotDurationUs} vs trigger=${snap300.triggerSync.phaseSlotDurationUs}`
+  );
+
+  // P3-17: Triangular stage profile rampDurationPerPassMs never exceeds actual pass traverse duration
+  const triCtrl = buildControls(generic400Preset, {
+    scanSpeedMmS: 250,
+    stageAccelMmS2: 1000,
+    dryZoneSpanMm: 0.5,
+  });
+  const triSub = getSubstrateGeometry(triCtrl);
+  const triStage = solveStageMotionWindow(generic400Preset, triCtrl, 63.5, 2.5, triSub, 1);
+  const actualTraverseMs = (triStage.fieldCycleTimeS - triStage.turnaroundOverheadS) * 1000;
+  assert.ok(
+    triStage.rampDurationPerPassMs <= actualTraverseMs + 1e-6,
+    `rampDurationPerPassMs (${triStage.rampDurationPerPassMs.toFixed(1)} ms) exceeded pass traverse (${actualTraverseMs.toFixed(1)} ms)`
+  );
+
+  // Prototype-safe substrate preset lookup + 1-bpp default dpd=1
+  assert.equal(getSubstratePresetById('toString').id, 'custom_substrate');
+  const preset1bpp = buildShearReferencePreset({ waveform: { bpp_mode: 1, default_dpd: 1 } });
+  const ctrl1bpp = createHeadlessControlsFromPreset(preset1bpp, 'hybrid_edge_lock');
+  assert.equal(ctrl1bpp.bppMode, 1);
+  assert.equal(ctrl1bpp.dpd, 1);
+});

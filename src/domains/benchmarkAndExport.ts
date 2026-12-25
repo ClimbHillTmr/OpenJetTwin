@@ -44,10 +44,10 @@ export function runThreeStrategyBenchmarkWithSolver(
     {
       strategy: 'fast_singlepass',
       title: '高速单趟 · Fast Single-Pass',
-      subtitle: '高灰阶合滴 (dpd=3~4) 单趟无分区高速铺设',
+      subtitle: '高灰阶合滴 (dpd=3) 单趟无分区高速铺设',
       bppMode: 2,
-      dpd: 4,
-      paletteLabel: '2bpp · {0, 3, 4} dpd',
+      dpd: 3,
+      paletteLabel: '2bpp · {0, 1, 2, 3} dpd',
     },
     {
       strategy: 'hybrid_edge_lock',
@@ -214,10 +214,24 @@ export function buildJettingJobExport(snapshot: CoupledTwinSnapshot): JettingJob
       0,
       preset.geometry.nozzle_count - 1
     );
-    const paletteIdx = palette.indexOf(d.dpd);
-    const levelCode = paletteIdx > 0 ? paletteIdx : Math.max(1, d.dpd);
+    let levelCode = palette.indexOf(d.dpd);
+    if (levelCode <= 0) {
+      // Snap to nearest valid non-zero palette index so exported levelCode stays strictly in-bounds
+      let bestIdx = Math.min(1, Math.max(0, palette.length - 1));
+      let bestDist = Infinity;
+      for (let pi = 1; pi < palette.length; pi += 1) {
+        const dist = Math.abs(palette[pi] - d.dpd);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = pi;
+        }
+      }
+      levelCode = bestIdx;
+    }
     passObj.events.push([colTick, nozIdx, levelCode]);
   }
+
+  const isBidirectional = swathPlan.passes.some((p) => p.direction === '-X');
 
   return {
     job_id: `openjettwin_${preset.preset_id}_${controls.strategy}`,
@@ -233,7 +247,7 @@ export function buildJettingJobExport(snapshot: CoupledTwinSnapshot): JettingJob
       head_yaw_deg: controls.headYawDeg ?? 0,
       row_timing_trim_um: controls.rowTimingTrimUm ?? 0,
       inter_row_velocity_delta_pct: controls.interRowVelocityDeltaPct ?? 0,
-      bidirectional: true,
+      bidirectional: isBidirectional,
       ballistic_feedforward: controls.ballisticFeedforward,
       moire_free_stepping: controls.moireFreeStepping,
       phase_isolated_firing: controls.phaseIsolatedFiring,

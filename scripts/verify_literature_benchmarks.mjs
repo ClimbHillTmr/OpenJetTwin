@@ -35,11 +35,11 @@ console.log('1. Derby (2010) Printability Window (Z = sqrt(rho * gamma * D) / mu
 const dNozM = 2 * preset.geometry.nozzle_radius_um * 1e-6;
 const rho = preset.fluid.density_kg_m3;
 const derbyCases = [
-  { label: 'High-viscosity (Z < 1)', muMpaS: 32.0, gammaMnM: 28.0 },
-  { label: 'Lower-window (Z ~ 2.5)', muMpaS: 10.5, gammaMnM: 30.0 },
-  { label: 'Sweet-spot (Z ~ 5.5)', muMpaS: 5.0, gammaMnM: 32.0 },
-  { label: 'Upper-window (Z ~ 10)', muMpaS: 2.8, gammaMnM: 34.0 },
-  { label: 'Low-viscosity (Z > 15)', muMpaS: 1.6, gammaMnM: 36.0 },
+  { label: 'High-viscosity (Z < 1)', muMpaS: 32.0, gammaMnM: 28.0, expectedRegime: 'too_viscous' },
+  { label: 'Lower-window (Z ~ 2.5)', muMpaS: 10.5, gammaMnM: 30.0, expectedRegime: 'ideal_jetting' },
+  { label: 'Sweet-spot (Z ~ 5.5)', muMpaS: 5.0, gammaMnM: 32.0, expectedRegime: 'ideal_jetting' },
+  { label: 'Upper-window (Z ~ 10)', muMpaS: 2.8, gammaMnM: 34.0, expectedRegime: 'ideal_jetting' },
+  { label: 'Low-viscosity (Z > 14)', muMpaS: 1.6, gammaMnM: 36.0, expectedRegime: 'satellite_breakup' },
 ];
 
 let maxDerbyRelErrPct = 0;
@@ -58,6 +58,11 @@ for (const c of derbyCases) {
     `   - ${c.label.padEnd(24)} | Z_exact=${zExact.toFixed(3)} | Z_sim=${s1.zNumber.toFixed(3)} | err=${relErrPct.toFixed(4)}% | regime=${s1.regime}`
   );
   assert.ok(relErrPct < 0.05, `Derby Z error ${relErrPct}% exceeded 0.05%`);
+  assert.equal(
+    s1.regime,
+    c.expectedRegime,
+    `Derby regime mismatch for ${c.label}: expected ${c.expectedRegime}, got ${s1.regime}`
+  );
 }
 console.log(`   => PASS (max relative error: ${maxDerbyRelErrPct.toFixed(5)}%)\n`);
 

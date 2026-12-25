@@ -394,11 +394,17 @@ function emitLandedDropPair(
     const satY =
       nominalYMm + (satFlight.lateralYShiftUm + yawYShiftUm) * 0.001;
     const satWetting = evaluateWettingCached(ctx.wettingCache, sVol, rowLagMs);
-    const satOverhangUm = substrate.computeKeepoutOverhangUm(
-      satX,
-      satY,
-      satWetting.wetFootprintRadiusUm
-    );
+    const satRFootMm = satWetting.wetFootprintRadiusUm * 0.001;
+    const satOverX = (satX < 0 ? -satX : satX) + satRFootMm - ctx.dieHalfX;
+    const satOverY = (satY < 0 ? -satY : satY) + satRFootMm - ctx.dieHalfY;
+    const satOverhangUm =
+      (satOverX > satOverY
+        ? satOverX > 0
+          ? satOverX
+          : 0
+        : satOverY > 0
+          ? satOverY
+          : 0) * 1000;
     const satInKeep = satOverhangUm > 0.5;
     if (satInKeep) {
       ctx.keepoutViolationCount += 1;
@@ -616,10 +622,22 @@ export function solveBallisticsWithDomains(
   const {
     fieldHalfX,
     fieldHalfY,
-    dieHalfX,
     isInsideDeepTrench,
     distanceToKeepoutBorderUm,
   } = substrate;
+
+  // When customFieldSizeMm is explicitly specified, derive die keepout bounds from it
+  // so full-field physical-pitch BMP dots are not falsely flagged as keepout_spill.
+  const hasCustomField =
+    controls.customFieldSizeMm !== undefined &&
+    Number.isFinite(controls.customFieldSizeMm[0]) &&
+    controls.customFieldSizeMm[0] > 0 &&
+    Number.isFinite(controls.customFieldSizeMm[1]) &&
+    controls.customFieldSizeMm[1] > 0;
+  const dieHalfX = hasCustomField ? controls.customFieldSizeMm![0] * 0.5 : substrate.dieHalfX;
+  const dieHalfYEffective = hasCustomField
+    ? controls.customFieldSizeMm![1] * 0.5
+    : substrate.dieHalfY;
 
   const nomDropVolPl = Math.max(0.2, scale1.mainDropVolumePl);
   const nomDropVelMS = Math.max(0.5, scale1.initialVelocityMS);
@@ -735,6 +753,10 @@ export function solveBallisticsWithDomains(
     }
   }
 
+  const effectiveFieldHalfY = swathPlan.bmpSummary
+    ? Math.max(fieldHalfY, swathPlan.bmpSummary.physicalSpanYMm * 0.52)
+    : fieldHalfY;
+
   const emitCtx: AeroEmitCtx = {
     controls,
     scale1,
@@ -742,7 +764,7 @@ export function solveBallisticsWithDomains(
     substrate,
     rawDots,
     yBins,
-    yBinsScale: yBins.length / (2 * fieldHalfY),
+    yBinsScale: yBins.length / (2 * effectiveFieldHalfY),
     yBinsMaxIdx: yBins.length - 1,
     useSyntheticGrid,
     siteZone,
@@ -773,9 +795,9 @@ export function solveBallisticsWithDomains(
       mruLag: -1,
       mruVal: undefined,
     },
-    fieldHalfY,
+    fieldHalfY: effectiveFieldHalfY,
     dieHalfX,
-    dieHalfY: substrate.dieHalfY,
+    dieHalfY: dieHalfYEffective,
     nCols,
     maxLadderIdx: Math.max(0, scale1.dpdLadder.length - 1),
     hasJitter:
@@ -867,8 +889,13 @@ export function solveBallisticsWithDomains(
     const colDistXUmOdd = isHexLattice ? new Float64Array(nCols) : colDistXUmEven;
     const colInTrenchXOdd = isHexLattice ? new Uint8Array(nCols) : colInTrenchXEven;
 
-    const xBoundLimit = swathPlan.bmpSummary ? fieldHalfX * 1.45 : fieldHalfX - 0.05;
-    const dieHalfY = substrate.dieHalfY;
+    const xBoundLimit = swathPlan.bmpSummary
+      ? Math.max(fieldHalfX * 1.45, swathPlan.bmpSummary.physicalSpanXMm * 0.55 + 1.0)
+      : fieldHalfX - 0.05;
+    const yBoundLimit = swathPlan.bmpSummary
+      ? Math.max(fieldHalfY * 1.45, swathPlan.bmpSummary.physicalSpanYMm * 0.55 + 1.0)
+      : fieldHalfY;
+    const dieHalfY = dieHalfYEffective;
     const trenchHalfX = dieHalfX - substrate.collarWidthMm;
     const trenchHalfY = dieHalfY - substrate.collarWidthMm;
     const snapCoarseY =
@@ -937,7 +964,7 @@ export function solveBallisticsWithDomains(
         const absY = Math.abs(nominalYMm);
         if (!swathPlan.bmpSummary) {
           if (absY > fieldHalfY || absY > dieHalfY) continue;
-        } else if (absY > fieldHalfY * 1.45) {
+        } else if (absY > yBoundLimit) {
           continue;
         }
 
@@ -999,10 +1026,110 @@ export function solveBallisticsWithDomains(
     }
   }
 
+  let levelingRoiDots: LandedDropletPoint[] | undefined;
+  if (swathPlan.extractExactRoiFiringSites && scale1.isJetting) {
+    const roiCenterXMm = controls.levelingRoiCenterMm?.[0] ?? 0;
+    const roiCenterYMm = controls.levelingRoiCenterMm?.[1] ?? 0;
+    const roiHalfMm = (controls.levelingPatchSizeMm ?? 0.8) * 0.5 + 0.35;
+    const exactSites = swathPlan.extractExactRoiFiringSites(
+      roiCenterXMm - roiHalfMm,
+      roiCenterXMm + roiHalfMm,
+      roiCenterYMm - roiHalfMm,
+      roiCenterYMm + roiHalfMm
+    );
+
+    const roiDieHalfX = swathPlan.bmpSummary
+      ? Math.max(dieHalfX, swathPlan.bmpSummary.physicalSpanXMm * 0.52)
+      : dieHalfX;
+    const roiDieHalfY = swathPlan.bmpSummary
+      ? Math.max(dieHalfYEffective, swathPlan.bmpSummary.physicalSpanYMm * 0.52)
+      : dieHalfYEffective;
+
+    const exactRawDots: LandedDropletPoint[] = [];
+    const roiEmitCtx: AeroEmitCtx = {
+      ...emitCtx,
+      dieHalfX: roiDieHalfX,
+      dieHalfY: roiDieHalfY,
+      rawDots: exactRawDots,
+      yBins: new Float64Array(4),
+      yBinsScale: 1,
+      yBinsMaxIdx: 3,
+      useSyntheticGrid: false,
+      trenchSiteDoseMap: new Map<number, number>(),
+      mesaSiteDoseMap: new Map<number, number>(),
+      dotId: 1_000_000,
+      sqErrSumUm2: 0,
+      errCount: 0,
+      maxKeepoutOverhangUm: 0,
+      keepoutViolationCount: 0,
+      satelliteArtifactCount: 0,
+      sumFootTrenchUm: 0,
+      countFootTrench: 0,
+      sumFootMesaUm: 0,
+      countFootMesa: 0,
+    };
+
+    for (let i = 0; i < exactSites.length; i += 1) {
+      const site = exactSites[i];
+      const noz = scale2.nozzles[site.nozzleIdx];
+      if (!noz || !noz.isEnabledForPattern || noz.faultType === 'dead') continue;
+      const { yawXShiftUm, yawYShiftUm } = stageWindow.projectNozzleYawOffset(
+        noz.row,
+        site.nominalYMm
+      );
+      const totalAbcRowShiftUm =
+        triggerSync.computeAlongScanTriggerShiftUm(noz.phase, noz.row, site.dirSign) +
+        yawXShiftUm;
+      const rowLagMs =
+        !singleRowMode && rows > 1 && noz.row > 0
+          ? noz.row * interRowArrivalLagMs
+          : 0;
+      emitLandedDropPair(
+        roiEmitCtx,
+        site.nozzleIdx,
+        noz,
+        site.rawRow,
+        site.rawCol,
+        site.passIndex,
+        site.direction,
+        site.dirSign,
+        site.nominalXMm,
+        site.nominalYMm,
+        site.dpd,
+        isInsideDeepTrench(site.nominalXMm, site.nominalYMm),
+        yawYShiftUm,
+        totalAbcRowShiftUm,
+        rowLagMs
+      );
+    }
+
+    levelingRoiDots =
+      scale1.regime === 'splash_atomization'
+        ? mergeOverdriveSplashClusters(
+            exactRawDots,
+            nominalFootprintUm,
+            pitchUm,
+            substrate,
+            activeConcurrencyRatio,
+            interRowArrivalLagMs,
+            singleRowMode,
+            rows,
+            roiDieHalfX,
+            roiDieHalfY
+          ).mergedDots
+        : exactRawDots;
+  }
+
   let dots = rawDots;
   let splashCoalescedCount = 0;
   let maxKeepoutOverhangUm = emitCtx.maxKeepoutOverhangUm;
   let keepoutViolationCount = emitCtx.keepoutViolationCount;
+  let landingRmsErrorUm =
+    emitCtx.errCount > 0 ? Math.sqrt(emitCtx.sqErrSumUm2 / emitCtx.errCount) : 0;
+  let postMergeUseMapCv = false;
+  const postMergeTrenchMap = new Map<number, number>();
+  const postMergeMesaMap = new Map<number, number>();
+
   if (scale1.regime === 'splash_atomization') {
     const splashMerge = mergeOverdriveSplashClusters(
       rawDots,
@@ -1012,14 +1139,56 @@ export function solveBallisticsWithDomains(
       activeConcurrencyRatio,
       interRowArrivalLagMs,
       singleRowMode,
-      rows
+      rows,
+      dieHalfX,
+      dieHalfYEffective
     );
     dots = splashMerge.mergedDots;
     splashCoalescedCount = splashMerge.splashCoalescedCount;
-    if (splashMerge.addedOverhangPeakUm > maxKeepoutOverhangUm) {
-      maxKeepoutOverhangUm = splashMerge.addedOverhangPeakUm;
+
+    // Recompute keepout count/overhang, RMS error, yBins, and zone dose strictly from mergedDots
+    yBins.fill(0);
+    keepoutViolationCount = 0;
+    maxKeepoutOverhangUm = 0;
+    let mergedSqErrSumUm2 = 0;
+    let mergedErrCount = 0;
+    const invRowStep = 1 / Math.max(1e-4, rowPitchMm);
+    const invColStep = 1 / Math.max(1e-4, colSpacingMm);
+    postMergeUseMapCv = true;
+
+    for (let i = 0; i < dots.length; i += 1) {
+      const d = dots[i];
+      if (d.inKeepout) {
+        keepoutViolationCount += 1;
+        const rMm = d.footprintRadiusUm * 0.001;
+        const ovX = Math.abs(d.xMm) + rMm - dieHalfX;
+        const ovY = Math.abs(d.yMm) + rMm - dieHalfYEffective;
+        const ovUm = Math.max(0, ovX, ovY) * 1000;
+        if (ovUm > maxKeepoutOverhangUm) maxKeepoutOverhangUm = ovUm;
+      }
+      if (!d.isSatellite) {
+        const dxUm = (d.xMm - d.nominalXMm) * 1000;
+        const dyUm = (d.yMm - d.nominalYMm) * 1000;
+        mergedSqErrSumUm2 += dxUm * dxUm + dyUm * dyUm;
+        mergedErrCount += 1;
+
+        let yBinIdx = ((d.yMm + effectiveFieldHalfY) * emitCtx.yBinsScale) | 0;
+        if (yBinIdx < 0) yBinIdx = 0;
+        else if (yBinIdx > emitCtx.yBinsMaxIdx) yBinIdx = emitCtx.yBinsMaxIdx;
+        yBins[yBinIdx] += d.volumePl;
+
+        const rKey = Math.round((d.yMm + effectiveFieldHalfY) * invRowStep);
+        const cKey = Math.round((d.xMm + fieldHalfX) * invColStep);
+        const siteKey = rKey * 10000 + cKey;
+        if (d.zone === 'deep_trench') {
+          postMergeTrenchMap.set(siteKey, (postMergeTrenchMap.get(siteKey) ?? 0) + d.volumePl);
+        } else if (d.zone === 'shallow_mesa') {
+          postMergeMesaMap.set(siteKey, (postMergeMesaMap.get(siteKey) ?? 0) + d.volumePl);
+        }
+      }
     }
-    keepoutViolationCount += splashMerge.addedKeepoutViolations;
+    landingRmsErrorUm =
+      mergedErrCount > 0 ? Math.sqrt(mergedSqErrSumUm2 / mergedErrCount) : 0;
   }
 
   let binMean = 0;
@@ -1079,8 +1248,8 @@ export function solveBallisticsWithDomains(
   const covMask = new Uint8Array(COV_N * COV_N);
   let coveredCells = 0;
   const dieW = Math.max(0.1, 2 * dieHalfX);
-  const dieH = Math.max(0.1, 2 * substrate.dieHalfY);
-  const dieHalfY = substrate.dieHalfY;
+  const dieH = Math.max(0.1, 2 * dieHalfYEffective);
+  const dieHalfY = dieHalfYEffective;
   const covInvW = COV_N / dieW;
   const covInvH = COV_N / dieH;
   const covMaxIdx = COV_N - 1;
@@ -1256,64 +1425,86 @@ export function solveBallisticsWithDomains(
     evaporationLossPct: nomWetting.evaporationLossPct,
     interRowPinningAsymmetryPct,
     splashCoalescedCount,
-    landingRmsErrorUm:
-      emitCtx.errCount > 0 ? Math.sqrt(emitCtx.sqErrSumUm2 / emitCtx.errCount) : 0,
+    landingRmsErrorUm,
     keepoutOverhangUm: maxKeepoutOverhangUm,
     keepoutViolationCount,
     satelliteArtifactCount: emitCtx.satelliteArtifactCount,
     moireContrastPct,
-    trenchCoverageCvPct: useSyntheticGrid
-      ? computeGridZoneUniformityCvPct(
-          siteZone,
-          siteDose,
-          nRows,
-          nCols,
-          1,
-          trenchSiteCount,
-          wYTrench,
-          wXTrench,
-          smoothSyntheticLattice,
-          jitterPerPassCv,
-          pitchBeatProxyPct,
-          yawYsplitUm
-        )
-      : computeZoneUniformityCvPct(
-          trenchSiteDoseMap,
-          wYTrench,
-          wXTrench,
-          smoothSyntheticLattice,
-          jitterPerPassCv,
-          pitchBeatProxyPct,
-          yawYsplitUm
-        ),
-    mesaCoverageCvPct: useSyntheticGrid
-      ? computeGridZoneUniformityCvPct(
-          siteZone,
-          siteDose,
-          nRows,
-          nCols,
-          2,
-          mesaSiteCount,
-          wYMesa,
-          wXMesa,
-          smoothSyntheticLattice,
-          jitterPerPassCv,
-          pitchBeatProxyPct,
-          yawYsplitUm
-        )
-      : computeZoneUniformityCvPct(
-          mesaSiteDoseMap,
-          wYMesa,
-          wXMesa,
-          smoothSyntheticLattice,
-          jitterPerPassCv,
-          pitchBeatProxyPct,
-          yawYsplitUm
-        ),
+    trenchCoverageCvPct:
+      postMergeUseMapCv
+        ? computeZoneUniformityCvPct(
+            postMergeTrenchMap,
+            wYTrench,
+            wXTrench,
+            smoothSyntheticLattice,
+            jitterPerPassCv,
+            pitchBeatProxyPct,
+            yawYsplitUm
+          )
+        : useSyntheticGrid
+          ? computeGridZoneUniformityCvPct(
+              siteZone,
+              siteDose,
+              nRows,
+              nCols,
+              1,
+              trenchSiteCount,
+              wYTrench,
+              wXTrench,
+              smoothSyntheticLattice,
+              jitterPerPassCv,
+              pitchBeatProxyPct,
+              yawYsplitUm
+            )
+          : computeZoneUniformityCvPct(
+              trenchSiteDoseMap,
+              wYTrench,
+              wXTrench,
+              smoothSyntheticLattice,
+              jitterPerPassCv,
+              pitchBeatProxyPct,
+              yawYsplitUm
+            ),
+    mesaCoverageCvPct:
+      postMergeUseMapCv
+        ? computeZoneUniformityCvPct(
+            postMergeMesaMap,
+            wYMesa,
+            wXMesa,
+            smoothSyntheticLattice,
+            jitterPerPassCv,
+            pitchBeatProxyPct,
+            yawYsplitUm
+          )
+        : useSyntheticGrid
+          ? computeGridZoneUniformityCvPct(
+              siteZone,
+              siteDose,
+              nRows,
+              nCols,
+              2,
+              mesaSiteCount,
+              wYMesa,
+              wXMesa,
+              smoothSyntheticLattice,
+              jitterPerPassCv,
+              pitchBeatProxyPct,
+              yawYsplitUm
+            )
+          : computeZoneUniformityCvPct(
+              mesaSiteDoseMap,
+              wYMesa,
+              wXMesa,
+              smoothSyntheticLattice,
+              jitterPerPassCv,
+              pitchBeatProxyPct,
+              yawYsplitUm
+            ),
     passCount,
     fieldCycleTimeS: stageWindow.fieldCycleTimeS,
     interPassDelayS: stageWindow.fieldCycleTimeS / Math.max(1, passCount),
     passSummaries,
     dots,
+    levelingRoiDots,
   };
 }

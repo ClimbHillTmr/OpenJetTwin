@@ -253,6 +253,9 @@ function idctPairStrided(
 
 export function dct1d(input: ArrayLike<number>, output: Float64Array): void {
   const n = output.length;
+  if (input.length < n) {
+    throw new RangeError(`dct1d input length (${input.length}) must be >= output length (${n})`);
+  }
   const ws = getWorkspace(n);
   const { re, im, dctCos, dctSin } = ws;
   const halfN = n >> 1;
@@ -281,6 +284,9 @@ export function dct1d(input: ArrayLike<number>, output: Float64Array): void {
 
 export function idct1d(input: ArrayLike<number>, output: Float64Array): void {
   const n = output.length;
+  if (input.length < n) {
+    throw new RangeError(`idct1d input length (${input.length}) must be >= output length (${n})`);
+  }
   const ws = getWorkspace(n);
   const { re, im, dctCos, dctSin } = ws;
   const halfN = n >> 1;
@@ -313,6 +319,12 @@ export function dct2d(
   n = 128
 ): void {
   const ws = getWorkspace(n);
+  const required = n * n;
+  if (grid.length < required || outSpectrum.length < required) {
+    throw new RangeError(
+      `dct2d requires buffers of length >= ${required} (grid=${grid.length}, out=${outSpectrum.length})`
+    );
+  }
   const { tmp2d } = ws;
 
   for (let r = 0; r < n; r += 2) {
@@ -349,6 +361,12 @@ export function idct2d(
   n = 128
 ): void {
   const ws = getWorkspace(n);
+  const required = n * n;
+  if (spectrum.length < required || outGrid.length < required) {
+    throw new RangeError(
+      `idct2d requires buffers of length >= ${required} (spectrum=${spectrum.length}, out=${outGrid.length})`
+    );
+  }
   const { tmp2d } = ws;
 
   for (let r = 0; r < n; r += 2) {

@@ -89,7 +89,7 @@ export const LIST_SUBSTRATE_PRESETS: SubstrateMaterialPreset[] = [
 ];
 
 export function getSubstratePresetById(id?: SubstratePresetId): SubstrateMaterialPreset {
-  if (id && id in SUBSTRATE_MATERIAL_PRESETS) {
+  if (id && Object.hasOwn(SUBSTRATE_MATERIAL_PRESETS, id)) {
     return SUBSTRATE_MATERIAL_PRESETS[id];
   }
   return SUBSTRATE_MATERIAL_PRESETS.custom_substrate;

@@ -281,14 +281,24 @@ export function compileSwathPassPlan(
     if (controls.strategy === 'hybrid_edge_lock') {
       if (distToKeepoutUm < 30) return 0;
       if (!inDeepTrench) {
-        return (colIdx + rowIdx + logicalPass) % 2 === 0 ? 1 : 0;
+        // Keep total shallow-mesa dose invariant (~1 drop/site across basePassCount passes)
+        return (colIdx + rowIdx + logicalPass) % Math.max(1, basePassCount) === 0 ? 1 : 0;
       }
       if (distToKeepoutUm < 120) {
-        return 1;
+        // Keep edge-lock collar dose invariant (2 drops/site for >=2P, 1 for 1P)
+        const collarDrops = Math.min(2, Math.max(1, basePassCount));
+        return (colIdx + rowIdx + logicalPass) % Math.max(1, basePassCount) < collarDrops
+          ? 1
+          : 0;
       }
-      return logicalPass === 0
-        ? Math.min(maxAllowedDpd, Math.max(3, clampedTargetDpd))
-        : 1;
+      const fillDpd = Math.min(maxAllowedDpd, Math.max(3, clampedTargetDpd));
+      if (basePassCount <= 1) return fillDpd;
+      // Partition total target dose (fillDpd + 1, matching 2P baseline) across basePassCount passes
+      const totalDose = fillDpd + 1;
+      if (basePassCount <= totalDose) {
+        return logicalPass === 0 ? totalDose - (basePassCount - 1) : 1;
+      }
+      return (colIdx + rowIdx + logicalPass) % basePassCount < totalDose ? 1 : 0;
     }
     if (distToKeepoutUm < 22) return 0;
     return inDeepTrench

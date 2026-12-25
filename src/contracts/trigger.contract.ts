@@ -65,6 +65,19 @@ export interface ImportedJobEvent {
   dpd: number;
 }
 
+export interface ExactBmpRoiFiringSite {
+  rawCol: number;
+  rawRow: number;
+  nominalXMm: number;
+  nominalYMm: number;
+  nozzleIdx: number;
+  dpd: number;
+  logicalPass: number;
+  passIndex: number;
+  direction: '+X' | '-X';
+  dirSign: 1 | -1;
+}
+
 export interface SwathPlanSpec {
   patternSource: SwathPatternSource;
   latticeMode: 'rect' | 'hex';
@@ -88,6 +101,13 @@ export interface SwathPlanSpec {
   resolveNozzleIndexForRow: (rowIdx: number, pass: PlannedPassDescriptor) => number;
   resolveNominalXMm?: (colIdx: number, xShiftPassMm: number, rowIdx?: number) => number;
   resolveNominalYMm?: (rowIdx: number, subpixelShiftUm: number) => number;
+  /** Optional exact 1:1 full-resolution pixel extractor for physical-pitch BMP micro-ROI inspection */
+  extractExactRoiFiringSites?: (
+    xMinMm: number,
+    xMaxMm: number,
+    yMinMm: number,
+    yMaxMm: number
+  ) => ExactBmpRoiFiringSite[];
   importedJobEvents?: ImportedJobEvent[];
   decideFireDpd: (
     logicalPass: number,

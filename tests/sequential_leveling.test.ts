@@ -122,3 +122,59 @@ test('Sequential mode differs from simultaneous mode and responds to inter-pass 
     'slower scan should yield higher or equal inter-pass viscosity'
   );
 });
+
+test('P0-1: Krieger-Dougherty leveling is strictly monotonic in time with zero jump at t=Infinity', () => {
+  const preset = loadGeneric400Preset();
+  const snap = solveCoupledTwin(preset, {
+    ...createHeadlessControlsFromPreset(preset, 'hybrid_edge_lock'),
+    contactAngleDeg: 2.0,
+    nonVolatileSolidsRatio: 0.4,
+    passCountOverride: 4,
+    latticeMode: 'hex',
+    targetMeanPitchUm: 65,
+    passDepositionMode: 'sequential',
+    levelingViscosityModel: 'krieger_dougherty',
+  });
+  const field = snap.levelingField;
+  assert.ok(
+    (field.elapsedInterPassMs ?? 0) > 0,
+    'sequential field must record elapsedInterPassMs'
+  );
+  assert.ok(
+    Math.abs((field.mu0MpaS ?? 0) - snap.scale1.effectiveViscosityMpaS) < 1e-6,
+    'mu0MpaS must preserve initial pre-evaporation viscosity without double-compounding'
+  );
+
+  const times = [0, 100, 300, 600, 1000, 5000, 50000, Infinity];
+  const pvs = times.map((t) => evaluateLevelingAtTime(field, t).peakToValleyNm);
+  for (let i = 1; i < pvs.length; i += 1) {
+    assert.ok(
+      Number.isFinite(pvs[i]) && pvs[i] <= pvs[i - 1] + 1e-4,
+      `K-D PV must be monotonically non-increasing: t=${times[i - 1]} (${pvs[i - 1].toFixed(2)} nm) -> t=${times[i]} (${pvs[i].toFixed(2)} nm)`
+    );
+  }
+});
+
+test('P0-2: Sequential multi-pass causality prevents isolated Pass-0 droplets from leveling prematurely', () => {
+  const preset = loadGeneric400Preset();
+  const snap = solveCoupledTwin(preset, {
+    ...createHeadlessControlsFromPreset(preset, 'hybrid_edge_lock'),
+    contactAngleDeg: 8.0,
+    nonVolatileSolidsRatio: 1.0,
+    passCountOverride: 4,
+    latticeMode: 'hex',
+    targetMeanPitchUm: 60,
+    passDepositionMode: 'sequential',
+    levelingViscosityModel: 'krieger_dougherty',
+  });
+  const summary = snap.levelingField.passEvolutionSummary;
+  assert.ok(summary && summary.length === 4);
+  const pass0 = summary[0];
+  assert.ok(pass0.dropCount > 10);
+  // In 4P hex at 60 um pitch and 8 deg contact angle, Pass-0 drops have 2R ~ 57 um < Pass-0 spacing ~ 120 um,
+  // so Pass-0 drops are geometrically isolated and MUST NOT level before Pass 1 lands.
+  assert.ok(
+    Math.abs(pass0.wetPvAfterNm - pass0.wetPvBeforeNm) < 1e-3,
+    `Isolated Pass-0 drops leaked future pass connectivity: before=${pass0.wetPvBeforeNm.toFixed(2)} nm, after=${pass0.wetPvAfterNm.toFixed(2)} nm`
+  );
+});

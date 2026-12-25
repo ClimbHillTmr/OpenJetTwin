@@ -72,3 +72,75 @@ test('Headless CLI supports run (JSON) and sweep (CSV) commands', () => {
   assert.equal(lines.length, 4, 'header + 3 sweep rows');
   assert.ok(lines[0].startsWith('param,value,presetId'));
 });
+
+test('P1-9: Headless CLI validates arguments, blocks prototype keys, applies --job stage fields, and escapes CSV', () => {
+  const cliPath = resolve(process.cwd(), 'scripts/cli.mjs');
+  const presetArg = 'presets/generic_400npi_sharedwall_2pl.json';
+  const jobArg = 'examples/sample_hybrid_edge_lock_job.json';
+
+  // --job applies job.stage.* fields & produces valid dry/wet PV
+  const jobStdout = execFileSync(
+    process.execPath,
+    [
+      '--experimental-strip-types',
+      cliPath,
+      'run',
+      '--preset',
+      presetArg,
+      '--job',
+      jobArg,
+      '--time-ms',
+      '500',
+    ],
+    { encoding: 'utf8' }
+  );
+  const jobJson = JSON.parse(jobStdout);
+  assert.equal(jobJson.timeMs, 500);
+  assert.ok(jobJson.landedDots > 0);
+  assert.ok(jobJson.wetRaNm <= 0.5 * jobJson.wetPvNm + 0.05);
+
+  const expectCliError = (args: string[]) => {
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          ['--experimental-strip-types', cliPath, ...args],
+          { encoding: 'utf8', stdio: 'pipe' }
+        ),
+      'Expected non-zero exit code for invalid CLI args: ' + args.join(' ')
+    );
+  };
+
+  expectCliError(['run', '--preset', presetArg, '--time-ms', 'notanumber']);
+  expectCliError(['run', '--preset', presetArg, '--time-ms', '-10']);
+  expectCliError(['run', '--preset', presetArg, '--mode', 'bogus_mode']);
+  expectCliError([
+    'sweep',
+    '--preset',
+    presetArg,
+    '--param',
+    'nonExistentField',
+    '--values',
+    '1,2',
+  ]);
+  expectCliError([
+    'sweep',
+    '--preset',
+    presetArg,
+    '--param',
+    '__proto__.polluted',
+    '--values',
+    '1',
+  ]);
+  expectCliError([
+    'sweep',
+    '--preset',
+    presetArg,
+    '--param',
+    'contactAngleDeg',
+    '--values',
+    '2,8',
+    '--format',
+    'xml',
+  ]);
+});
