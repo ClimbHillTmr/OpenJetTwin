@@ -224,12 +224,12 @@ body {
 
 /* Solid physical carriage spine that sweeps across horizontal scene clip-path seams */
 .carriage-wipe-spine {
-  position: fixed;
+  position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   width: 48px;
-  z-index: 15;
+  z-index: 25;
   background: linear-gradient(
     90deg,
     #0a0d12 0%,

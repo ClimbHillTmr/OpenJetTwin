@@ -25,7 +25,10 @@ import type {
   TwinControlState,
 } from '../../contracts/index.ts';
 import { buildJettingJobExport } from '../../domains/index.ts';
-import { validateAndSanitizeImport } from '../../utils/complianceGuard.ts';
+import {
+  MAX_IMPORT_BYTES,
+  validateAndSanitizeImport,
+} from '../../utils/complianceGuard.ts';
 import type { Language } from '../../utils/themeAndI18n.ts';
 import { SliderRow } from '../dock/SliderRow';
 import { BrandEmblem } from '../HeaderBar';
@@ -320,6 +323,17 @@ export const EngineeringDrawer: React.FC<EngineeringDrawerProps> = ({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setIoStatus({
+        ok: false,
+        text: zh
+          ? `导入文件体积超限（${(file.size / (1024 * 1024)).toFixed(2)} MB > 2 MB 安全上限）。`
+          : `Import file exceeds 2 MB safety cap (${(file.size / (1024 * 1024)).toFixed(2)} MB).`,
+        warnings: [],
+      });
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => processImportContent(file.name, String(reader.result ?? ''));
     reader.readAsText(file);

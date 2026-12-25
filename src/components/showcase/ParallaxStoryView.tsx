@@ -97,6 +97,8 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
 }) => {
   const zh = lang === 'zh';
   const scrollRootRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
   const coverTitleRef = useRef<HTMLDivElement | null>(null);
   const wipeSpineRef = useRef<HTMLDivElement | null>(null);
@@ -125,17 +127,11 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
     let pointerY = 0;
     let smoothPX = 0;
     let smoothPY = 0;
-
-    const onPointerMove = (e: PointerEvent) => {
-      pointerX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
-      pointerY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
-    };
-
-    if (!reducedMotion && !coarsePointer && !screenshotMode) {
-      window.addEventListener('pointermove', onPointerMove, { passive: true });
-    }
-
     let currentP = queryP !== null ? clamp01(Number(queryP) || 0) : 0;
+    let cancelled = false;
+    let rafId = 0;
+    let shotRaf1 = 0;
+    let shotRaf2 = 0;
 
     const computeScrollP = (): number => {
       if (queryP !== null) return clamp01(Number(queryP) || 0);
@@ -149,7 +145,16 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
       if (header) {
         header.classList.toggle('is-visible', showHeader);
         header.setAttribute('aria-hidden', showHeader ? 'false' : 'true');
+        if (showHeader) header.removeAttribute('inert');
+        else header.setAttribute('inert', '');
       }
+
+      const stageRect = stageRef.current?.getBoundingClientRect();
+      const frameRect = frameRef.current?.getBoundingClientRect();
+      const frameOffsetX =
+        stageRect && frameRect ? frameRect.left - stageRect.left : 0;
+      const frameWidth =
+        frameRect && frameRect.width > 0 ? frameRect.width : window.innerWidth;
 
       let activeSpineX: number | null = null;
       for (let s = 0; s < WIPE_SEAMS.length; s += 1) {
@@ -157,9 +162,9 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
         if (p > seam.start && p < seam.end) {
           const w = smoothstep(seam.start, seam.end, p);
           if (seam.mode === 'carriage-rtl') {
-            activeSpineX = (1 - w) * window.innerWidth - 24;
+            activeSpineX = frameOffsetX + (1 - w) * frameWidth - 24;
           } else if (seam.mode === 'carriage-ltr') {
-            activeSpineX = w * window.innerWidth - 24;
+            activeSpineX = frameOffsetX + w * frameWidth - 24;
           }
         }
       }
@@ -279,9 +284,6 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
       root.querySelectorAll<HTMLImageElement>('img.ojt-story-plate:not([data-beat0="1"])')
     );
 
-    let cancelled = false;
-    let rafId = 0;
-
     if (screenshotMode) {
       const allImgs = Array.from(root.querySelectorAll<HTMLImageElement>('img.ojt-story-plate'));
       renderFrame(currentP);
@@ -291,15 +293,65 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
       ]).then(() => {
         if (cancelled) return;
         renderFrame(currentP);
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
+        shotRaf1 = requestAnimationFrame(() => {
+          if (cancelled) return;
+          shotRaf2 = requestAnimationFrame(() => {
+            if (cancelled) return;
             document.body.dataset.storyReady = '1';
           });
         });
       });
       return () => {
         cancelled = true;
+        if (shotRaf1) cancelAnimationFrame(shotRaf1);
+        if (shotRaf2) cancelAnimationFrame(shotRaf2);
+        delete document.body.dataset.storyReady;
       };
+    }
+
+    const loop = () => {
+      rafId = 0;
+      if (cancelled) return;
+      const targetP = computeScrollP();
+      currentP = reducedMotion ? targetP : currentP + (targetP - currentP) * 0.16;
+      if (Math.abs(targetP - currentP) < 0.0002) currentP = targetP;
+
+      if (reducedMotion || coarsePointer) {
+        smoothPX = 0;
+        smoothPY = 0;
+      } else {
+        smoothPX += (pointerX - smoothPX) * 0.1;
+        smoothPY += (pointerY - smoothPY) * 0.1;
+        if (Math.abs(pointerX - smoothPX) < 0.001) smoothPX = pointerX;
+        if (Math.abs(pointerY - smoothPY) < 0.001) smoothPY = pointerY;
+      }
+
+      renderFrame(currentP);
+
+      const stillMoving =
+        currentP !== targetP ||
+        smoothPX !== pointerX ||
+        smoothPY !== pointerY;
+      if (stillMoving) {
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+
+    const scheduleLoop = () => {
+      if (cancelled || rafId !== 0) return;
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      pointerX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+      pointerY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+      scheduleLoop();
+    };
+
+    root.addEventListener('scroll', scheduleLoop, { passive: true });
+    window.addEventListener('resize', scheduleLoop, { passive: true });
+    if (!reducedMotion && !coarsePointer) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
     }
 
     void waitForImages(beat0Imgs, 2200).then(() => {
@@ -312,24 +364,18 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
       });
     });
 
-    const loop = () => {
-      if (cancelled) return;
-      const targetP = computeScrollP();
-      currentP = reducedMotion ? targetP : currentP + (targetP - currentP) * 0.16;
-      if (Math.abs(targetP - currentP) < 0.0002) currentP = targetP;
-      smoothPX += (pointerX - smoothPX) * 0.1;
-      smoothPY += (pointerY - smoothPY) * 0.1;
-      renderFrame(currentP);
-      rafId = requestAnimationFrame(loop);
-    };
-
-    renderFrame(computeScrollP());
-    rafId = requestAnimationFrame(loop);
+    currentP = computeScrollP();
+    renderFrame(currentP);
 
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafId);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      if (shotRaf1) cancelAnimationFrame(shotRaf1);
+      if (shotRaf2) cancelAnimationFrame(shotRaf2);
+      root.removeEventListener('scroll', scheduleLoop);
+      window.removeEventListener('resize', scheduleLoop);
       window.removeEventListener('pointermove', onPointerMove);
+      delete document.body.dataset.storyReady;
     };
   }, []);
 
@@ -404,8 +450,8 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
         </div>
       </header>
 
-      <div className="ojt-story-stage">
-        <div className="ojt-story-frame-169">
+      <div ref={stageRef} className="ojt-story-stage">
+        <div ref={frameRef} className="ojt-story-frame-169">
           {/* SCENE 0: OPENING COVER */}
           <section className="ojt-story-scene" data-scene="0" aria-label="Opening Cover">
             <div className="ojt-story-plane ojt-story-z-scene" data-depth="1.0" data-pan-y="-14">
@@ -620,8 +666,9 @@ export const ParallaxStoryView: React.FC<ParallaxStoryViewProps> = ({
             </div>
           </section>
 
-          <div ref={wipeSpineRef} className="ojt-story-wipe-spine" aria-hidden="true" />
         </div>
+
+        <div ref={wipeSpineRef} className="ojt-story-wipe-spine" aria-hidden="true" />
       </div>
 
       <div className="ojt-story-spacer" aria-hidden="true" />

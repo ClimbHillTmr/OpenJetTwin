@@ -10,6 +10,10 @@
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#0b0d11" id="meta-theme-color" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'sha256-SbdlzRMoFc+GtdAkANtMhjAbMA9a1ckAbb2EQ3okxws='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <link rel="icon" type="image/svg+xml" href="./brand-mark.svg" />
     <script>
       (() => {
@@ -18,9 +22,35 @@
           const urlTheme = params.get('theme');
           const saved = urlTheme || localStorage.getItem('openjettwin-theme-mode') || 'auto';
           const mode = saved === 'light' || saved === 'dark' || saved === 'auto' ? saved : 'auto';
+          const TZ = {
+            'Asia/Shanghai': [22.54, 114.06],
+            'Asia/Chongqing': [29.56, 106.55],
+            'Asia/Hong_Kong': [22.32, 114.17],
+            'Asia/Tokyo': [35.68, 139.77],
+            'Asia/Singapore': [1.35, 103.82],
+            'Europe/London': [53.96, -1.08],
+            'Europe/Berlin': [52.52, 13.4],
+            'Europe/Zurich': [47.37, 8.54],
+            'America/New_York': [40.71, -74.01],
+            'America/Chicago': [41.88, -87.63],
+            'America/Los_Angeles': [34.05, -118.24],
+          };
           const now = new Date();
+          const tz = Intl.DateTimeFormat ? Intl.DateTimeFormat().resolvedOptions().timeZone || '' : '';
+          const stdMeridian = (-now.getTimezoneOffset() / 60) * 15;
+          const coords = Object.prototype.hasOwnProperty.call(TZ, tz) ? TZ[tz] : [22.54, stdMeridian];
+          const latRad = (coords[0] * Math.PI) / 180;
+          const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
+          const g = ((2 * Math.PI) / 365) * (dayOfYear - 1);
+          const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+          const decl = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g);
+          const cosH = Math.cos((90.833 * Math.PI) / 180) / (Math.cos(latRad) * Math.cos(decl)) - Math.tan(latRad) * Math.tan(decl);
+          const hDeg = (Math.acos(Math.max(-1, Math.min(1, cosH))) * 180) / Math.PI;
+          const noon = 720 - 4 * (coords[1] - stdMeridian) - eq;
+          const rise = Math.round(noon - 4 * hDeg);
+          const set = Math.round(noon + 4 * hDeg);
           const mins = now.getHours() * 60 + now.getMinutes();
-          const isDay = mins >= 390 && mins < 1095;
+          const isDay = mins >= rise && mins < set;
           const resolved = mode === 'auto' ? (isDay ? 'light' : 'dark') : mode;
           document.documentElement.dataset.theme = resolved;
           document.documentElement.dataset.themeMode = mode;

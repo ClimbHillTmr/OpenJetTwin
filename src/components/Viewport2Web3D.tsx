@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Camera } from 'lucide-react';
 import type { CoupledTwinSnapshot } from '../contracts';
@@ -37,6 +37,13 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
   const snapshotRef = useRef<CoupledTwinSnapshot>(snapshot);
   snapshotRef.current = snapshot;
 
+  const substrateGeom = useMemo(
+    () => getSubstrateGeometry(snapshot.controls),
+    [snapshot.controls]
+  );
+  const substrateGeomRef = useRef(substrateGeom);
+  substrateGeomRef.current = substrateGeom;
+
   const themeRef = useRef<ResolvedTheme>(resolvedTheme);
   themeRef.current = resolvedTheme;
 
@@ -52,9 +59,11 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
 
   const [fps, setFps] = useState(60);
   const [snapToast, setSnapToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const zh = lang === 'zh';
 
   const sceneHandlesRef = useRef<Web3DSceneHandles | null>(null);
+  const requestRenderRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -63,6 +72,82 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
     const handles = createWeb3DSceneHandles(container, getCanvasPalette(themeRef.current));
     sceneHandlesRef.current = handles;
 
+    const dummy = new THREE.Object3D();
+    const colorTmp = new THREE.Color();
+    const motion: Web3DMotionState = { headX: -1.6, dirSign: 1 };
+    let rafId = 0;
+    let disposed = false;
+    let pointerInteracting = false;
+    let frameCounter = 0;
+    let fpsTimer = performance.now();
+    let lastTime = performance.now();
+
+    const animate = (now: number) => {
+      rafId = 0;
+      if (disposed) return;
+
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      frameCounter += 1;
+      if (now - fpsTimer >= 600) {
+        setFps(
+          scanningRef.current
+            ? Math.min(60, Math.round((frameCounter * 1000) / (now - fpsTimer)))
+            : 0
+        );
+        frameCounter = 0;
+        fpsTimer = now;
+      }
+
+      const snap = snapshotRef.current;
+      const currHandles = sceneHandlesRef.current;
+      let cameraMoved = false;
+      if (currHandles && snap) {
+        if (scanningRef.current) {
+          stepWeb3DDropletRainFrame({
+            handles: currHandles,
+            snap,
+            geom: substrateGeomRef.current,
+            isLight: themeRef.current === 'light',
+            mode3d: colorModeRef.current,
+            scanning: true,
+            dt,
+            now,
+            motion,
+            dummy,
+            colorTmp,
+          });
+        } else {
+          cameraMoved = currHandles.controls.update();
+          currHandles.renderer.render(currHandles.scene, currHandles.camera);
+        }
+      }
+
+      if (scanningRef.current || pointerInteracting || cameraMoved) {
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+
+    const requestRender = () => {
+      if (disposed || rafId !== 0) return;
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(animate);
+    };
+    requestRenderRef.current = requestRender;
+
+    const onControlStart = () => {
+      pointerInteracting = true;
+      requestRender();
+    };
+    const onControlEnd = () => {
+      pointerInteracting = false;
+      requestRender();
+    };
+    handles.controls.addEventListener('start', onControlStart);
+    handles.controls.addEventListener('change', requestRender);
+    handles.controls.addEventListener('end', onControlEnd);
+
     const ro = new ResizeObserver(() => {
       if (!mountRef.current || !sceneHandlesRef.current) return;
       const w = Math.max(240, mountRef.current.clientWidth);
@@ -70,56 +155,44 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
       sceneHandlesRef.current.camera.aspect = w / h;
       sceneHandlesRef.current.camera.updateProjectionMatrix();
       sceneHandlesRef.current.renderer.setSize(w, h);
+      requestRender();
     });
     ro.observe(container);
 
-    const dummy = new THREE.Object3D();
-    const colorTmp = new THREE.Color();
-    const motion: Web3DMotionState = { headX: -1.6, dirSign: 1 };
-    let rafId = 0;
-    let frameCounter = 0;
-    let fpsTimer = performance.now();
-    let lastTime = performance.now();
+    requestRender();
 
-    const animate = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
-      lastTime = now;
-
-      frameCounter += 1;
-      if (now - fpsTimer >= 600) {
-        setFps(Math.min(60, Math.round((frameCounter * 1000) / (now - fpsTimer))));
-        frameCounter = 0;
-        fpsTimer = now;
-      }
-
-      const snap = snapshotRef.current;
-      const currHandles = sceneHandlesRef.current;
-      if (currHandles && snap) {
-        stepWeb3DDropletRainFrame({
-          handles: currHandles,
-          snap,
-          geom: getSubstrateGeometry(snap.controls),
-          isLight: themeRef.current === 'light',
-          mode3d: colorModeRef.current,
-          scanning: scanningRef.current,
-          dt,
-          now,
-          motion,
-          dummy,
-          colorTmp,
-        });
-      }
-
-      rafId = requestAnimationFrame(animate);
-    };
-
-    rafId = requestAnimationFrame(animate);
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      requestRenderRef.current = null;
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      handles.controls.removeEventListener('start', onControlStart);
+      handles.controls.removeEventListener('change', requestRender);
+      handles.controls.removeEventListener('end', onControlEnd);
       ro.disconnect();
+      sceneHandlesRef.current = null;
       disposeWeb3DSceneHandles(handles);
     };
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (scanning) {
+      requestRenderRef.current?.();
+    } else {
+      setFps(0);
+    }
+  }, [scanning]);
 
   useEffect(() => {
     const handles = sceneHandlesRef.current;
@@ -127,13 +200,14 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
     syncWeb3DStaticSnapshot(
       handles,
       snapshot,
-      getSubstrateGeometry(snapshot.controls),
+      substrateGeom,
       getCanvasPalette(resolvedTheme),
       resolvedTheme === 'light',
       colorMode,
       showRampTrack
     );
-  }, [colorMode, resolvedTheme, showRampTrack, snapshot]);
+    requestRenderRef.current?.();
+  }, [colorMode, resolvedTheme, showRampTrack, snapshot, substrateGeom]);
 
   const setCameraPreset = (view: CameraPreset3D) => {
     setActiveCam(view);
@@ -153,6 +227,7 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
       handles.controls.target.set(0, 0, 1.6);
     }
     handles.controls.update();
+    requestRenderRef.current?.();
   };
 
   const captureWeb3DSnapshot = () => {
@@ -164,7 +239,13 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
     a.download = `openjettwin_web3d_${snapshot.preset.preset_id}_${snapshot.controls.strategy}.png`;
     a.click();
     setSnapToast(zh ? '已导出无水印 PNG 科研快照' : 'Exported watermark-free PNG snapshot');
-    setTimeout(() => setSnapToast(null), 2600);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setSnapToast(null);
+    }, 2600);
   };
 
   const phases = snapshot.preset.geometry.shared_wall_phases;
@@ -191,7 +272,9 @@ export const Viewport2Web3D: React.FC<Viewport2Web3DProps> = ({
           <span className="ojt-pill-sand px-2 py-0.5">
             {zh ? '掉量' : 'Droop'} -{snapshot.scale2.peakVolumeDroopPct.toFixed(1)}%
           </span>
-          <span className="ojt-pill-accent px-2 py-0.5">{fps} FPS</span>
+          <span className="ojt-pill-accent px-2 py-0.5">
+            {scanning ? `${fps} FPS` : zh ? '暂停' : 'Idle'}
+          </span>
           <button
             type="button"
             onClick={captureWeb3DSnapshot}

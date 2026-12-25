@@ -173,6 +173,8 @@ function initShowcase(): void {
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
 
+  const stageEl = document.getElementById('stage');
+  const frameEl = document.getElementById('frame-169');
   const loader = document.getElementById('stage-loader');
   const header = document.getElementById('corner-header');
   const coverTitle = document.getElementById('cover-title-layer');
@@ -223,19 +225,8 @@ function initShowcase(): void {
   let pointerY = 0;
   let smoothPX = 0;
   let smoothPY = 0;
-
-  if (!reducedMotion && !coarsePointer && !screenshotMode) {
-    window.addEventListener(
-      'pointermove',
-      (e) => {
-        pointerX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
-        pointerY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
-      },
-      { passive: true }
-    );
-  }
-
   let currentP = queryP !== null ? clamp01(Number(queryP) || 0) : 0;
+  let rafId = 0;
 
   const computeScrollP = (): number => {
     if (queryP !== null) return clamp01(Number(queryP) || 0);
@@ -253,16 +244,23 @@ function initShowcase(): void {
       else header.setAttribute('inert', '');
     }
 
-    // 2. Physical carriage spine position during horizontal carriage wipes
+    // 2. Physical carriage spine position during horizontal carriage wipes (aligned to #frame-169 seam)
+    const stageRect = stageEl?.getBoundingClientRect();
+    const frameRect = frameEl?.getBoundingClientRect();
+    const frameOffsetX =
+      stageRect && frameRect ? frameRect.left - stageRect.left : 0;
+    const frameWidth =
+      frameRect && frameRect.width > 0 ? frameRect.width : window.innerWidth;
+
     let activeSpineX: number | null = null;
     for (let s = 0; s < WIPE_SEAMS.length; s += 1) {
       const seam = WIPE_SEAMS[s];
       if (p > seam.start && p < seam.end) {
         const w = smoothstep(seam.start, seam.end, p);
         if (seam.mode === 'carriage-rtl') {
-          activeSpineX = (1 - w) * window.innerWidth - 24;
+          activeSpineX = frameOffsetX + (1 - w) * frameWidth - 24;
         } else if (seam.mode === 'carriage-ltr') {
-          activeSpineX = w * window.innerWidth - 24;
+          activeSpineX = frameOffsetX + w * frameWidth - 24;
         }
       }
     }
@@ -443,18 +441,53 @@ function initShowcase(): void {
   });
 
   const loop = () => {
+    rafId = 0;
     const targetP = computeScrollP();
     currentP = reducedMotion ? targetP : currentP + (targetP - currentP) * 0.16;
     if (Math.abs(targetP - currentP) < 0.0002) currentP = targetP;
 
-    smoothPX += (pointerX - smoothPX) * 0.1;
-    smoothPY += (pointerY - smoothPY) * 0.1;
+    if (reducedMotion || coarsePointer) {
+      smoothPX = 0;
+      smoothPY = 0;
+    } else {
+      smoothPX += (pointerX - smoothPX) * 0.1;
+      smoothPY += (pointerY - smoothPY) * 0.1;
+      if (Math.abs(pointerX - smoothPX) < 0.001) smoothPX = pointerX;
+      if (Math.abs(pointerY - smoothPY) < 0.001) smoothPY = pointerY;
+    }
+
     renderFrame(currentP);
-    requestAnimationFrame(loop);
+
+    if (
+      currentP !== targetP ||
+      smoothPX !== pointerX ||
+      smoothPY !== pointerY
+    ) {
+      rafId = requestAnimationFrame(loop);
+    }
   };
 
-  renderFrame(computeScrollP());
-  requestAnimationFrame(loop);
+  const scheduleLoop = () => {
+    if (rafId !== 0) return;
+    rafId = requestAnimationFrame(loop);
+  };
+
+  window.addEventListener('scroll', scheduleLoop, { passive: true });
+  window.addEventListener('resize', scheduleLoop, { passive: true });
+  if (!reducedMotion && !coarsePointer) {
+    window.addEventListener(
+      'pointermove',
+      (e) => {
+        pointerX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+        pointerY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+        scheduleLoop();
+      },
+      { passive: true }
+    );
+  }
+
+  currentP = computeScrollP();
+  renderFrame(currentP);
 }
 
 initShowcase();

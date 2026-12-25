@@ -11,6 +11,10 @@ import {
   heightToFilmRgb,
   sampleFilmLutRgb,
 } from './filmHeightCanvasRenderer.ts';
+import {
+  replaceSceneGridHelper,
+  updateLineGeometryPoints,
+} from './web3dSceneFactory.ts';
 
 export type MicroFilmCameraPreset = 'iso' | 'cross_section' | 'top_down';
 
@@ -99,7 +103,7 @@ export function createMicroFilmSceneHandles(
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(width, height);
-  container.innerHTML = '';
+  container.replaceChildren();
   container.appendChild(renderer.domElement);
 
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -254,6 +258,15 @@ export function updateMicroFilmTheme(
   handles.isNight = isNight;
   const pal = getCanvasPalette(isNight ? 'dark' : 'light');
   handles.scene.background = new THREE.Color(pal.web3dBg);
+  handles.gridHelper = replaceSceneGridHelper(
+    handles.scene,
+    handles.gridHelper,
+    7.2,
+    16,
+    pal.web3dGridMajor,
+    pal.web3dGridMinor,
+    -0.145
+  );
   handles.basePlateMat.color.set(isNight ? '#141a23' : '#edf1f5');
   handles.roiFrameMat.color.set(pal.driveStroke);
   handles.sliceLineMat.color.set(isNight ? '#fbbf24' : '#b45309');
@@ -352,7 +365,7 @@ export function updateMicroFilmGeometry(
         pts.push(new THREE.Vector3(worldX, worldY, z));
       }
     }
-    handles.sliceLine.geometry.setFromPoints(pts);
+    updateLineGeometryPoints(handles.sliceLine, pts);
     handles.sliceLine.visible = true;
   } else {
     handles.sliceLine.visible = false;

@@ -1,10 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Download, FileCode, FileImage, Printer, Table2 } from 'lucide-react';
 import type { CoupledTwinSnapshot } from '../../contracts/index.ts';
 import { evaluateLevelingAtTime, extractCrossSection } from '../../domains/index.ts';
 import type { Language } from '../../utils/themeAndI18n.ts';
 import type { ActiveStage } from '../HeaderBar';
 import { formatOrchardTauCompact } from '../stages/stage3TimelineHelpers';
+import { escapeHtml, sanitizeSvgDataUri } from './reportHtmlHelpers';
+
+export { escapeHtml };
 
 export type ResearchFigureId = 'cutaway' | 'acoustics' | 'derby' | 'leveling';
 
@@ -888,19 +891,75 @@ export const ResearchVisualsStudio: React.FC<ResearchVisualsStudioProps> = ({
   };
 
   // Export standalone base64-inlined report.html (DemoLab research-visuals specification)
+  // Lazily mount the 4 offscreen paper-white SVGs only while an export is in progress.
+  const [exportingReport, setExportingReport] = useState(false);
+
   const handleExportStandaloneReport = () => {
+    setExportingReport(true);
+  };
+
+  useEffect(() => {
+    if (!exportingReport) return;
     const container = hiddenReportContainerRef.current;
-    if (!container) return;
+    if (!container) {
+      setExportingReport(false);
+      return;
+    }
     const svgs = Array.from(container.querySelectorAll('svg'));
-    if (svgs.length < 4) return;
-    const uris = svgs.map((s) => serializeSvgToDataUri(s as SVGSVGElement));
+    if (svgs.length < 4) {
+      setExportingReport(false);
+      return;
+    }
+    const uris = svgs.map((s) => sanitizeSvgDataUri(serializeSvgToDataUri(s as SVGSVGElement)));
 
     const tableRowsHtml = summaryRows
       .map(
         (r) =>
-          `<tr><td>${r.domain}</td><td>${r.primary}</td><td>${r.output}</td><td>${r.criterion}</td></tr>`
+          `<tr><td>${escapeHtml(r.domain)}</td><td>${escapeHtml(r.primary)}</td><td>${escapeHtml(r.output)}</td><td>${escapeHtml(r.criterion)}</td></tr>`
       )
       .join('');
+
+    const reportHeading = escapeHtml(
+      zh
+        ? 'OpenJetTwin 耦合压电喷印与纳米流平验证报告'
+        : 'OpenJetTwin Coupled Piezo Jetting and Thin-Film Leveling Report'
+    );
+    const presetNameSafe = escapeHtml(preset.name);
+    const nativeNpiSafe = escapeHtml(preset.geometry.native_npi);
+    const solveDurationSafe = escapeHtml(snapshot.solveDurationMs.toFixed(2));
+    const volErrSafe = escapeHtml(levelingSeries.f400.volumeConservationErrorPct.toFixed(3));
+    const leadText = escapeHtml(
+      zh
+        ? `喷头预设 ${preset.name} (${preset.geometry.native_npi} NPI)，实时七域解析解算耗时 ${snapshot.solveDurationMs.toFixed(2)} ms。全部图表均采用统一纯白底色与减法直标规范生成。`
+        : `Printhead preset ${preset.name} (${preset.geometry.native_npi} NPI), solved across seven coupled domains in ${snapshot.solveDurationMs.toFixed(2)} ms on a uniform paper-white ground.`
+    );
+    const fig1Cap = escapeHtml(
+      zh
+        ? '来源：OpenJetTwin 声腔、气隙弹道与毛细流平实时耦合求解器。'
+        : 'Sources: OpenJetTwin coupled cavity acoustics, standoff ballistics, and Orchard leveling solver.'
+    );
+    const fig2Cap = escapeHtml(
+      zh
+        ? '来源：一维半波声腔谐振与弯月面断裂动力学轨迹。'
+        : 'Sources: 1D half-wave cavity resonance and meniscus pinch-off kinematics.'
+    );
+    const fig3Cap = escapeHtml(
+      zh
+        ? '来源：Derby (2010) 无量纲适印边界与实时喷孔直径尺度工况。'
+        : 'Sources: Derby (2010) dimensionless printability regime evaluated at nozzle orifice diameter.'
+    );
+    const fig4Cap = escapeHtml(
+      zh
+        ? `来源：反射边界 2D DCT-II 谱域 Orchard 四阶流平求解（体积守恒误差 ${levelingSeries.f400.volumeConservationErrorPct.toFixed(3)}%）。`
+        : `Sources: Reflective Neumann 2D DCT-II spectral Orchard solver (volume error ${levelingSeries.f400.volumeConservationErrorPct.toFixed(3)}%).`
+    );
+    const tableTitle = escapeHtml(
+      zh ? '多物理域耦合工况汇总表' : 'Coupled domain verification summary'
+    );
+    const thDomain = escapeHtml(zh ? '物理域' : 'Domain');
+    const thInput = escapeHtml(zh ? '关键输入参数' : 'Control inputs');
+    const thOutput = escapeHtml(zh ? '解算输出' : 'Solved response');
+    const thCriterion = escapeHtml(zh ? '判据与状态' : 'Regime criterion');
 
     const reportHtml = `<!doctype html>
 <html lang="${zh ? 'zh-CN' : 'en'}">
@@ -923,33 +982,33 @@ export const ResearchVisualsStudio: React.FC<ResearchVisualsStudioProps> = ({
 </style>
 </head>
 <body>
-<main>
-  <h1>${zh ? 'OpenJetTwin 耦合压电喷印与纳米流平验证报告' : 'OpenJetTwin Coupled Piezo Jetting and Thin-Film Leveling Report'}</h1>
-  <p class="lead">${zh ? `喷头预设 ${preset.geometry.native_npi} NPI，实时七域解析解算耗时 ${snapshot.solveDurationMs.toFixed(2)} ms。全部图表均采用统一纯白底色与减法直标规范生成。` : `Printhead preset ${preset.geometry.native_npi} NPI, solved across seven coupled domains in ${snapshot.solveDurationMs.toFixed(2)} ms on a uniform paper-white ground.`}</p>
+<main data-preset="${presetNameSafe}" data-npi="${nativeNpiSafe}" data-solve-ms="${solveDurationSafe}" data-vol-err="${volErrSafe}">
+  <h1>${reportHeading}</h1>
+  <p class="lead">${leadText}</p>
   <figure>
     <img src="${uris[0]}" alt="Coupled cutaway" />
-    <figcaption>${zh ? '来源：OpenJetTwin 声腔、气隙弹道与毛细流平实时耦合求解器。' : 'Sources: OpenJetTwin coupled cavity acoustics, standoff ballistics, and Orchard leveling solver.'}</figcaption>
+    <figcaption>${fig1Cap}</figcaption>
   </figure>
   <figure>
     <img src="${uris[1]}" alt="Aligned waveform small multiples" />
-    <figcaption>${zh ? '来源：一维半波声腔谐振与弯月面断裂动力学轨迹。' : 'Sources: 1D half-wave cavity resonance and meniscus pinch-off kinematics.'}</figcaption>
+    <figcaption>${fig2Cap}</figcaption>
   </figure>
   <figure>
     <img src="${uris[2]}" alt="Derby printability regime" />
-    <figcaption>${zh ? '来源：Derby (2010) 无量纲适印边界与实时喷孔直径尺度工况。' : 'Sources: Derby (2010) dimensionless printability regime evaluated at nozzle orifice diameter.'}</figcaption>
+    <figcaption>${fig3Cap}</figcaption>
   </figure>
   <figure>
     <img src="${uris[3]}" alt="Orchard thin-film leveling" />
-    <figcaption>${zh ? `来源：反射边界 2D DCT-II 谱域 Orchard 四阶流平求解（体积守恒误差 ${levelingSeries.f400.volumeConservationErrorPct.toFixed(3)}%）。` : `Sources: Reflective Neumann 2D DCT-II spectral Orchard solver (volume error ${levelingSeries.f400.volumeConservationErrorPct.toFixed(3)}%).`}</figcaption>
+    <figcaption>${fig4Cap}</figcaption>
   </figure>
-  <h2>${zh ? '多物理域耦合工况汇总表' : 'Coupled domain verification summary'}</h2>
+  <h2>${tableTitle}</h2>
   <table>
     <thead>
       <tr>
-        <th>${zh ? '物理域' : 'Domain'}</th>
-        <th>${zh ? '关键输入参数' : 'Control inputs'}</th>
-        <th>${zh ? '解算输出' : 'Solved response'}</th>
-        <th>${zh ? '判据与状态' : 'Regime criterion'}</th>
+        <th>${thDomain}</th>
+        <th>${thInput}</th>
+        <th>${thOutput}</th>
+        <th>${thCriterion}</th>
       </tr>
     </thead>
     <tbody>${tableRowsHtml}</tbody>
@@ -962,7 +1021,16 @@ export const ResearchVisualsStudio: React.FC<ResearchVisualsStudioProps> = ({
       new Blob([reportHtml], { type: 'text/html;charset=utf-8' }),
       'openjettwin-research-report.html'
     );
-  };
+    setExportingReport(false);
+  }, [
+    exportingReport,
+    levelingSeries.f400.volumeConservationErrorPct,
+    preset.geometry.native_npi,
+    preset.name,
+    snapshot.solveDurationMs,
+    summaryRows,
+    zh,
+  ]);
 
   return (
     <div className="h-full flex flex-col min-h-0 max-w-[1280px] w-full mx-auto">
@@ -1119,25 +1187,27 @@ export const ResearchVisualsStudio: React.FC<ResearchVisualsStudioProps> = ({
         )}
       </div>
 
-      {/* Offscreen paper-white renderer used strictly to serialize all 4 figures into base64 report.html */}
-      <div
-        ref={hiddenReportContainerRef}
-        aria-hidden="true"
-        style={{
-          position: 'fixed',
-          left: '-9999px',
-          top: 0,
-          width: '960px',
-          height: '446px',
-          pointerEvents: 'none',
-          opacity: 0,
-        }}
-      >
-        {renderFigureSvg('cutaway', whitePal)}
-        {renderFigureSvg('acoustics', whitePal)}
-        {renderFigureSvg('derby', whitePal)}
-        {renderFigureSvg('leveling', whitePal)}
-      </div>
+      {/* Lazily mounted offscreen paper-white renderer used strictly during standalone HTML export */}
+      {exportingReport && (
+        <div
+          ref={hiddenReportContainerRef}
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            left: '-9999px',
+            top: 0,
+            width: '960px',
+            height: '446px',
+            pointerEvents: 'none',
+            opacity: 0,
+          }}
+        >
+          {renderFigureSvg('cutaway', whitePal)}
+          {renderFigureSvg('acoustics', whitePal)}
+          {renderFigureSvg('derby', whitePal)}
+          {renderFigureSvg('leveling', whitePal)}
+        </div>
+      )}
     </div>
   );
 };

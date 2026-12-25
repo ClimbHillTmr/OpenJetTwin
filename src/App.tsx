@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ConfocalMetrologyModal } from './components/ConfocalMetrologyModal';
 import {
   EngineeringDrawer,
   type DrawerSectionRequest,
 } from './components/drawer/EngineeringDrawer';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   HeaderBar,
   type ActiveStage,
@@ -40,22 +41,59 @@ import {
 import { parseStageFromHash } from './utils/stageRouting';
 export { parseStageFromHash };
 
+function applyValidatedRecipePatch(
+  presetList: readonly PrintheadPreset[],
+  prevControls: TwinControlState | null,
+  patch: Partial<TwinControlState>
+): TwinControlState {
+  const matchedPreset = patch.presetId
+    ? presetList.find((p) => p.preset_id === patch.presetId)
+    : undefined;
+  const { presetId: _ignoredPresetId, ...safePatch } = patch;
+
+  if (!prevControls) {
+    const basePreset = matchedPreset ?? presetList[0];
+    const base = createControlsFromPreset(
+      basePreset,
+      safePatch.strategy ?? 'hybrid_edge_lock'
+    );
+    return { ...base, ...safePatch, presetId: basePreset.preset_id };
+  }
+
+  if (matchedPreset && matchedPreset.preset_id !== prevControls.presetId) {
+    const base = createControlsFromPreset(
+      matchedPreset,
+      safePatch.strategy ?? prevControls.strategy
+    );
+    return {
+      ...base,
+      ...safePatch,
+      presetId: matchedPreset.preset_id,
+      bmpConfig: prevControls.bmpConfig,
+    };
+  }
+
+  return {
+    ...prevControls,
+    ...safePatch,
+    presetId: matchedPreset ? matchedPreset.preset_id : prevControls.presetId,
+  };
+}
+
 export default function App(): React.ReactElement {
   const [presets, setPresets] = useState<PrintheadPreset[]>(BUILTIN_PRESETS);
+  const presetsRef = useRef<PrintheadPreset[]>(presets);
+  presetsRef.current = presets;
+
   const [controls, setControls] = useState<TwinControlState>(() => {
     const patch =
       typeof window !== 'undefined'
         ? decodeRecipePatchFromHash(window.location.hash)
         : null;
-    const matchedPreset =
-      (patch?.presetId
-        ? BUILTIN_PRESETS.find((p) => p.preset_id === patch.presetId)
-        : undefined) ?? BUILTIN_PRESETS[0];
-    const base = createControlsFromPreset(
-      matchedPreset,
-      patch?.strategy ?? 'hybrid_edge_lock'
-    );
-    return patch ? { ...base, ...patch } : base;
+    if (!patch) {
+      return createControlsFromPreset(BUILTIN_PRESETS[0], 'hybrid_edge_lock');
+    }
+    return applyValidatedRecipePatch(BUILTIN_PRESETS, null, patch);
   });
 
   const [activeStage, setActiveStage] = useState<ActiveStage>(() =>
@@ -85,6 +123,16 @@ export default function App(): React.ReactElement {
     useState<DrawerSectionRequest | null>(null);
   const [confocalModalOpen, setConfocalModalOpen] = useState(false);
   const [recipeCopied, setRecipeCopied] = useState(false);
+  const copyToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyToastTimerRef.current !== null) {
+        window.clearTimeout(copyToastTimerRef.current);
+        copyToastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Sync URL hash routing (#stage=story|jetting|plan|leveling|overview) while preserving &r= recipe links
   useEffect(() => {
@@ -102,7 +150,9 @@ export default function App(): React.ReactElement {
       setActiveStage(nextStage);
       const patch = decodeRecipePatchFromHash(window.location.hash);
       if (patch) {
-        setControls((prev) => ({ ...prev, ...patch }));
+        setControls((prev) =>
+          applyValidatedRecipePatch(presetsRef.current, prev, patch)
+        );
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -198,8 +248,19 @@ export default function App(): React.ReactElement {
   const handleImportJob = (job: JettingJob) => {
     const targetPreset =
       presets.find((p) => p.preset_id === job.preset_id) ?? activePreset;
-    const firstPassPalette = job.passes[0]?.palette_dpd ?? [0, 1, 2, 3];
-    const maxDpd = Math.min(6, Math.max(1, ...firstPassPalette)) as 1 | 2 | 3 | 4 | 5 | 6;
+    const firstPassPalette = Array.isArray(job.passes[0]?.palette_dpd)
+      ? job.passes[0].palette_dpd
+      : [0, 1, 2, 3];
+    let maxPaletteVal = 1;
+    const scanCap = Math.min(firstPassPalette.length, 64);
+    for (let i = 0; i < scanCap; i += 1) {
+      const candidate = firstPassPalette[i];
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+        const rounded = Math.round(candidate);
+        if (rounded > maxPaletteVal) maxPaletteVal = rounded;
+      }
+    }
+    const maxDpd = Math.min(6, Math.max(1, maxPaletteVal)) as 1 | 2 | 3 | 4 | 5 | 6;
 
     setControls((prev) => ({
       ...prev,
@@ -274,7 +335,13 @@ export default function App(): React.ReactElement {
       void navigator.clipboard.writeText(fullUrl).catch(() => {});
     }
     setRecipeCopied(true);
-    window.setTimeout(() => setRecipeCopied(false), 2000);
+    if (copyToastTimerRef.current !== null) {
+      window.clearTimeout(copyToastTimerRef.current);
+    }
+    copyToastTimerRef.current = window.setTimeout(() => {
+      copyToastTimerRef.current = null;
+      setRecipeCopied(false);
+    }, 2000);
   };
 
   if (activeStage === 'story') {
@@ -295,10 +362,7 @@ export default function App(): React.ReactElement {
   if (alignmentWarn) warningList.push(zh ? '多排对齐漂移' : 'Alignment drift');
 
   return (
-    <div
-      className="h-screen overflow-hidden flex flex-col"
-      style={{ height: '100dvh' }}
-    >
+    <div className="min-h-screen lg:h-dvh lg:overflow-hidden flex flex-col">
       <HeaderBar
         activeStage={activeStage}
         onSelectStage={navigateStage}
@@ -328,55 +392,62 @@ export default function App(): React.ReactElement {
         lang={lang}
       />
 
-      <main className="flex-1 min-h-0 overflow-hidden px-2.5 py-2 flex flex-col">
-        {activeStage === 'jetting' && (
-          <Stage1Jetting
-            snapshot={snapshot}
-            controls={controls}
-            onChangeControls={handlePatchControls}
-            onOpenDrawerSection={openDrawerAt}
-            onNextStage={() => navigateStage('plan')}
-            lang={lang}
-            isNight={isNight}
-          />
-        )}
+      <main className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden px-2.5 py-2 flex flex-col">
+        <ErrorBoundary
+          key={activeStage}
+          lang={lang}
+          sectionLabel={zh ? '当前仿真工作台阶段' : 'Active Simulation Stage'}
+          onReset={handleResetPreset}
+        >
+          {activeStage === 'jetting' && (
+            <Stage1Jetting
+              snapshot={snapshot}
+              controls={controls}
+              onChangeControls={handlePatchControls}
+              onOpenDrawerSection={openDrawerAt}
+              onNextStage={() => navigateStage('plan')}
+              lang={lang}
+              isNight={isNight}
+            />
+          )}
 
-        {activeStage === 'plan' && (
-          <Stage2Plan
-            snapshot={snapshot}
-            controls={controls}
-            onChangeControls={handlePatchControls}
-            onLoadBmp={(cfg) => handleApplyBmpConfig(cfg)}
-            onClearBmp={() => handleApplyBmpConfig(undefined)}
-            onClearImportedJob={() =>
-              handlePatchControls({ importedJob: undefined })
-            }
-            onNextStage={() => navigateStage('leveling')}
-            lang={lang}
-            isNight={isNight}
-          />
-        )}
+          {activeStage === 'plan' && (
+            <Stage2Plan
+              snapshot={snapshot}
+              controls={controls}
+              onChangeControls={handlePatchControls}
+              onLoadBmp={(cfg) => handleApplyBmpConfig(cfg)}
+              onClearBmp={() => handleApplyBmpConfig(undefined)}
+              onClearImportedJob={() =>
+                handlePatchControls({ importedJob: undefined })
+              }
+              onNextStage={() => navigateStage('leveling')}
+              lang={lang}
+              isNight={isNight}
+            />
+          )}
 
-        {activeStage === 'leveling' && (
-          <Stage3Leveling
-            snapshot={snapshot}
-            controls={controls}
-            onChangeControls={handlePatchControls}
-            onOpenDrawerSection={openDrawerAt}
-            onNextStage={() => navigateStage('overview')}
-            lang={lang}
-            isNight={isNight}
-          />
-        )}
+          {activeStage === 'leveling' && (
+            <Stage3Leveling
+              snapshot={snapshot}
+              controls={controls}
+              onChangeControls={handlePatchControls}
+              onOpenDrawerSection={openDrawerAt}
+              onNextStage={() => navigateStage('overview')}
+              lang={lang}
+              isNight={isNight}
+            />
+          )}
 
-        {activeStage === 'overview' && (
-          <PipelineOverview
-            snapshot={snapshot}
-            lang={lang}
-            isNight={isNight}
-            onSelectStage={navigateStage}
-          />
-        )}
+          {activeStage === 'overview' && (
+            <PipelineOverview
+              snapshot={snapshot}
+              lang={lang}
+              isNight={isNight}
+              onSelectStage={navigateStage}
+            />
+          )}
+        </ErrorBoundary>
       </main>
 
       <EngineeringDrawer

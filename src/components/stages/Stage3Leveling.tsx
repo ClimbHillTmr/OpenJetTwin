@@ -23,6 +23,7 @@ import {
   type Language,
   type ResolvedTheme,
 } from '../../utils/themeAndI18n.ts';
+import { ErrorBoundary } from '../ErrorBoundary';
 import { Viewport2Web3D } from '../Viewport2Web3D';
 import { Viewport3DotMatrix } from '../Viewport3DotMatrix';
 import {
@@ -142,6 +143,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   const [sliceIndex, setSliceIndex] = useState<number>(64);
   const [hoverCell, setHoverCell] = useState<FilmHoverCell | null>(null);
   const [snapToast, setSnapToast] = useState<string | null>(null);
+  const snapToastTimerRef = useRef<number | null>(null);
 
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const profileCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -535,6 +537,15 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (snapToastTimerRef.current !== null) {
+        window.clearTimeout(snapToastTimerRef.current);
+        snapToastTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const captureMicroPng = () => {
     const handles = microHandlesRef.current;
     if (!handles) return;
@@ -544,7 +555,13 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
     a.download = `openjettwin_microfilm_${snapshot.preset.preset_id}_t${Math.round(tMs * 1000)}us.png`;
     a.click();
     setSnapToast(zh ? '已导出 3D 液膜 PNG' : 'Exported PNG');
-    setTimeout(() => setSnapToast(null), 2400);
+    if (snapToastTimerRef.current !== null) {
+      window.clearTimeout(snapToastTimerRef.current);
+    }
+    snapToastTimerRef.current = window.setTimeout(() => {
+      snapToastTimerRef.current = null;
+      setSnapToast(null);
+    }, 2400);
   };
 
   const sliderPos = tMsToLogSliderPos(tMs);
@@ -651,7 +668,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
   );
 
   return (
-    <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2.5 overflow-y-auto lg:overflow-hidden">
       <Stage3ControlRail
         controls={controls}
         substrate={substrate}
@@ -690,9 +707,9 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
       {/* Simultaneous Coupled Multi-Scale Workbench */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
         {workspaceMode === 'coupled_workbench' && (
-          <div className="flex-1 min-h-0 grid grid-cols-12 gap-2.5">
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2.5">
             {/* LEFT 6 COLS: High-DPI 2D Optical Relief & 2R Bridge Map + Anisotropic Coalescence Gauge & KPI Matrix */}
-            <div className="col-span-6 min-h-0 flex flex-col gap-2">
+            <div className="lg:col-span-6 min-h-[420px] lg:min-h-0 flex flex-col gap-2">
               <section className="flex-1 min-h-0 ojt-card flex flex-col overflow-hidden">
                 <div className="ojt-viewport-head shrink-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -798,7 +815,7 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
             </div>
 
             {/* RIGHT 6 COLS: Live 3D Micro-Film Meniscus Surface + Synchronized 1D Liquid-Bridge Cross-Section */}
-            <div className="col-span-6 min-h-0 flex flex-col gap-2">
+            <div className="lg:col-span-6 min-h-[420px] lg:min-h-0 flex flex-col gap-2">
               <section className="flex-[54] min-h-0 ojt-card flex flex-col overflow-hidden">
                 <div className="ojt-viewport-head shrink-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -918,11 +935,17 @@ export const Stage3Leveling: React.FC<Stage3LevelingProps> = ({
               {modeSelector}
             </div>
             <div className="flex-1 min-h-0 flex flex-col">
-              <Viewport2Web3D
-                snapshot={snapshot}
+              <ErrorBoundary
                 lang={lang}
-                resolvedTheme={resolvedTheme}
-              />
+                sectionLabel={zh ? '10 mm 3D 晶圆台架视窗' : '10 mm 3D Wafer Stage Viewport'}
+                onReset={() => setWorkspaceMode('coupled_workbench')}
+              >
+                <Viewport2Web3D
+                  snapshot={snapshot}
+                  lang={lang}
+                  resolvedTheme={resolvedTheme}
+                />
+              </ErrorBoundary>
             </div>
           </div>
         )}

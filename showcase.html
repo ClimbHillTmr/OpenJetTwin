@@ -9,6 +9,10 @@
       content="Scroll-driven multi-plane 2.5D visual story of piezoelectric inkjet printing physics: cavity acoustics, standoff ballistics, multi-pass hexagonal deposition, and 2D spectral Orchard thin-film leveling."
     />
     <meta name="theme-color" content="#0a0d12" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
     <link rel="icon" type="image/svg+xml" href="./brand-mark.svg" />
     <link rel="stylesheet" href="/src/showcase/showcase.css" />
   </head>
@@ -161,9 +165,10 @@
           </div>
         </section>
 
-        <!-- Physical solid carriage spine wipe layer (masks horizontal scene transitions with zero ghosting) -->
-        <div id="carriage-wipe-spine" class="carriage-wipe-spine" aria-hidden="true"></div>
       </div>
+
+      <!-- Physical solid carriage spine wipe layer (masks horizontal scene transitions with zero ghosting) -->
+      <div id="carriage-wipe-spine" class="carriage-wipe-spine" aria-hidden="true"></div>
     </main>
 
     <!-- Scroll-height spacer (620vh for smooth 5-scene progression & rest beats) -->

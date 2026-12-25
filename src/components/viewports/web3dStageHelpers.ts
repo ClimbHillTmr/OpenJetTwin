@@ -12,6 +12,8 @@ import {
   MAX_LANDED_INSTANCES,
   MAX_NOZZLE_INSTANCES,
   MAX_RAIN_INSTANCES,
+  replaceSceneGridHelper,
+  updateLineGeometryPoints,
   waferBowZ,
   Z_EXAG,
   type CanvasPalette,
@@ -25,6 +27,7 @@ export {
   MAX_LANDED_INSTANCES,
   MAX_NOZZLE_INSTANCES,
   MAX_RAIN_INSTANCES,
+  updateLineGeometryPoints,
   waferBowZ,
   Z_EXAG,
   type ColorMode3D,
@@ -154,7 +157,10 @@ export function stepWeb3DDropletRainFrame(params: {
   const nTotal = nozArr.length;
   const phases = Math.max(1, snap.preset.geometry.shared_wall_phases);
   const rows = Math.max(1, snap.preset.geometry.rows);
-  const sampledRainIndices = sampleMacroRainNozzleIndices(nozArr, rows, 180);
+  const sampledRainIndices =
+    handles.cachedRainNozzleIndices.length > 0
+      ? handles.cachedRainNozzleIndices
+      : sampleMacroRainNozzleIndices(nozArr, rows, 180);
 
   const rowColors = isLight
     ? ['#205b6d', '#a66236', '#356b5c', '#5b5688']
@@ -323,10 +329,10 @@ export function updateWeb3DStageTrajectory(
     cvPts.push(new THREE.Vector3(-0.02, yRail, zMid), new THREE.Vector3(0.02, yRail, zMid));
   }
 
-  handles.stageCvLine.geometry.setFromPoints(cvPts);
+  updateLineGeometryPoints(handles.stageCvLine, cvPts);
   handles.stageCvMat.color.set(pal.sageStroke);
 
-  handles.stageRampLines.geometry.setFromPoints(rampPts);
+  updateLineGeometryPoints(handles.stageRampLines, rampPts);
   handles.stageRampMat.color.set(
     isConstantVelocityCleared ? pal.sandStroke : pal.alertStroke
   );
@@ -355,7 +361,7 @@ export function updateWeb3DStageTrajectory(
     );
   }
 
-  handles.stageGatePosts.geometry.setFromPoints(gatePts);
+  updateLineGeometryPoints(handles.stageGatePosts, gatePts);
   handles.stageGateMat.color.set(
     isConstantVelocityCleared ? pal.driveStroke : pal.alertStroke
   );
@@ -377,6 +383,19 @@ export function syncWeb3DStaticSnapshot(
 ): void {
   handles.scene.background = new THREE.Color(pal.web3dBg);
   handles.scene.fog = new THREE.FogExp2(pal.web3dBg, 0.016);
+  const nextGridKey = `${pal.web3dGridMajor}|${pal.web3dGridMinor}`;
+  if (handles.gridThemeKey !== nextGridKey) {
+    handles.gridHelper = replaceSceneGridHelper(
+      handles.scene,
+      handles.gridHelper,
+      20,
+      20,
+      pal.web3dGridMajor,
+      pal.web3dGridMinor,
+      -0.55
+    );
+    handles.gridThemeKey = nextGridKey;
+  }
   handles.headBodyMat.color.set(pal.web3dHeadBody);
   handles.headEdgeMat.color.set(pal.web3dHeadEdge);
   handles.pressureLineMat.color.set(pal.sandStroke);
@@ -400,11 +419,13 @@ export function syncWeb3DStaticSnapshot(
     : [pal.driveStroke, pal.sandStroke, pal.sageStroke, '#b8b0e8'];
 
   const visibleRowCount = Math.min(rows, MAX_HEAD_ROWS);
+  handles.cachedRainNozzleIndices = sampleMacroRainNozzleIndices(scale2.nozzles, rows, 180);
+
   for (let r = 0; r < handles.rowRails.length; r += 1) {
     const rail = handles.rowRails[r];
     if (r < visibleRowCount) {
       const rx = computeRowPhysicalOffsetXMm(r, rows, scale2.rowOffsetMm);
-      rail.line.geometry.setFromPoints([
+      updateLineGeometryPoints(rail.line, [
         new THREE.Vector3(rx, -4.2, 0.03),
         new THREE.Vector3(rx, 4.2, 0.03),
       ]);
@@ -412,7 +433,7 @@ export function syncWeb3DStaticSnapshot(
       rail.mat.opacity = singleRowMode && r !== 0 ? 0.16 : 0.88;
       rail.line.visible = true;
     } else {
-      rail.line.geometry.setFromPoints([]);
+      updateLineGeometryPoints(rail.line, []);
       rail.line.visible = false;
     }
   }
@@ -438,7 +459,7 @@ export function syncWeb3DStaticSnapshot(
 
   const bx = geom.dieHalfX;
   const by = geom.dieHalfY;
-  handles.keepoutBorder.geometry.setFromPoints([
+  updateLineGeometryPoints(handles.keepoutBorder, [
     new THREE.Vector3(-bx, -by, waferBowZ(-bx, -by, controls.waferBowUm) + 0.04),
     new THREE.Vector3(bx, -by, waferBowZ(bx, -by, controls.waferBowUm) + 0.04),
     new THREE.Vector3(bx, by, waferBowZ(bx, by, controls.waferBowUm) + 0.04),
@@ -453,7 +474,7 @@ export function syncWeb3DStaticSnapshot(
   const z11 = waferBowZ(roiHalf, roiHalf, controls.waferBowUm) + roiRecess;
   const z01 = waferBowZ(-roiHalf, roiHalf, controls.waferBowUm) + roiRecess;
   const roiLift = 0.14;
-  handles.levelingRoiBorder.geometry.setFromPoints([
+  updateLineGeometryPoints(handles.levelingRoiBorder, [
     // Bottom perimeter loop
     new THREE.Vector3(-roiHalf, -roiHalf, z00 + 0.015),
     new THREE.Vector3(roiHalf, -roiHalf, z10 + 0.015),
@@ -494,7 +515,7 @@ export function syncWeb3DStaticSnapshot(
       new THREE.Vector3(fid.xMm, fid.yMm + arm, cz)
     );
   }
-  handles.fiducialLines.geometry.setFromPoints(fidPts);
+  updateLineGeometryPoints(handles.fiducialLines, fidPts);
 
   const dummy = new THREE.Object3D();
   const nozzles = scale2.nozzles;
@@ -555,7 +576,7 @@ export function syncWeb3DStaticSnapshot(
     const z = 1.55 - droop * 2.4;
     curvePts.push(new THREE.Vector3(0, y, z));
   }
-  handles.pressureLine.geometry.setFromPoints(curvePts);
+  updateLineGeometryPoints(handles.pressureLine, curvePts);
 
   const dots = scale4.dots;
   const step = Math.max(1, Math.ceil(dots.length / MAX_LANDED_INSTANCES));

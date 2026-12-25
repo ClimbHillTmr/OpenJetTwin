@@ -6,7 +6,16 @@
 
 import type { BmpBitDepth, ParsedBmpRaster } from '../contracts/bmp.contract.ts';
 
+export type ParsedBmpRasterWithDpi = ParsedBmpRaster & {
+  xDpi?: number;
+  yDpi?: number;
+};
+
 const VALID_BIT_DEPTHS = new Set([1, 2, 4, 8, 24, 32]);
+export const MAX_BMP_DIMENSION = 16384;
+export const MAX_BMP_TOTAL_PIXELS = 4_194_304;
+export const MAX_BMP_FILE_BYTES = 20 * 1024 * 1024;
+const METERS_PER_INCH_INV = 39.37007874015748;
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
@@ -38,9 +47,14 @@ function extractMaskedByte(pixel32: number, mask: number): number {
 export function parseBmpArrayBuffer(
   buffer: ArrayBuffer,
   fileName = 'pattern.bmp'
-): ParsedBmpRaster {
+): ParsedBmpRasterWithDpi {
   if (buffer.byteLength < 26) {
     throw new Error('BMP 文件过小（不足最小文件头 26 字节）。');
+  }
+  if (buffer.byteLength > MAX_BMP_FILE_BYTES) {
+    throw new Error(
+      `BMP 文件体积超限（${(buffer.byteLength / (1024 * 1024)).toFixed(1)} MB > 20 MB 安全上限）。`
+    );
   }
 
   const dv = new DataView(buffer);
@@ -52,34 +66,71 @@ export function parseBmpArrayBuffer(
 
   const pixelOffset = dv.getUint32(10, true);
   const dibHeaderSize = dv.getUint32(14, true);
+  const isCoreHeader = dibHeaderSize === 12;
+
+  if (!isCoreHeader && dibHeaderSize < 40) {
+    throw new Error(`不支持的 BMP DIB 头尺寸 (${dibHeaderSize} bytes)。`);
+  }
+
+  const headerEnd = 14 + dibHeaderSize;
+  if (headerEnd > buffer.byteLength) {
+    throw new Error(
+      `BMP 文件头截断（需要 ${headerEnd} 字节，实际仅 ${buffer.byteLength} 字节）。`
+    );
+  }
+  if (pixelOffset < headerEnd || pixelOffset > buffer.byteLength) {
+    throw new Error(
+      `BMP 像素数据偏移越界 (pixelOffset=${pixelOffset}, headerEnd=${headerEnd})。`
+    );
+  }
 
   let width = 0;
   let rawHeight = 0;
   let bitDepthNum = 0;
   let compression = 0;
   let colorsUsed = 0;
-  const isCoreHeader = dibHeaderSize === 12;
+  let xDpi: number | undefined;
+  let yDpi: number | undefined;
 
   if (isCoreHeader) {
     width = dv.getUint16(18, true);
     rawHeight = dv.getInt16(20, true);
     bitDepthNum = dv.getUint16(24, true);
-  } else if (dibHeaderSize >= 40) {
+  } else {
     width = dv.getInt32(18, true);
     rawHeight = dv.getInt32(22, true);
     bitDepthNum = dv.getUint16(28, true);
     compression = dv.getUint32(30, true);
+    const xPelsPerMeter = dv.getInt32(38, true);
+    const yPelsPerMeter = dv.getInt32(42, true);
+    if (xPelsPerMeter > 0) {
+      xDpi = Number((xPelsPerMeter / METERS_PER_INCH_INV).toFixed(2));
+    }
+    if (yPelsPerMeter > 0) {
+      yDpi = Number((yPelsPerMeter / METERS_PER_INCH_INV).toFixed(2));
+    }
     colorsUsed = dv.getUint32(46, true);
-  } else {
-    throw new Error(`不支持的 BMP DIB 头尺寸 (${dibHeaderSize} bytes)。`);
   }
 
   const topDown = rawHeight < 0;
   const height = Math.abs(rawHeight);
 
-  if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_BMP_DIMENSION ||
+    height > MAX_BMP_DIMENSION
+  ) {
     throw new Error(`无效的 BMP 图像尺寸 (${width} × ${height})。`);
   }
+
+  const totalPixels = width * height;
+  if (totalPixels > MAX_BMP_TOTAL_PIXELS) {
+    throw new Error(
+      `BMP 像素总数超限 (${width} × ${height} = ${totalPixels.toLocaleString()} px > ${MAX_BMP_TOTAL_PIXELS.toLocaleString()} px 安全上限)。`
+    );
+  }
+
   if (!VALID_BIT_DEPTHS.has(bitDepthNum)) {
     throw new Error(`不支持的 BMP 位深 (${bitDepthNum}-bit；支持 1/2/4/8/24/32-bit)。`);
   }
@@ -109,7 +160,7 @@ export function parseBmpArrayBuffer(
 
   const paletteLum = new Uint8Array(Math.max(1, maxPaletteEntries));
   if (hasColorTable) {
-    const palOffset = 14 + dibHeaderSize;
+    const palOffset = headerEnd;
     const entryBytes = isCoreHeader ? 3 : 4;
     for (let i = 0; i < maxPaletteEntries; i += 1) {
       if (i < paletteCount && palOffset + (i + 1) * entryBytes <= pixelOffset) {
@@ -127,17 +178,39 @@ export function parseBmpArrayBuffer(
   let gMask = 0x0000ff00;
   let bMask = 0x000000ff;
   if (compression === 3 && dibHeaderSize >= 52) {
+    if (buffer.byteLength < 66) {
+      throw new Error('BMP BI_BITFIELDS 掩膜头截断（不足 66 字节）。');
+    }
     rMask = dv.getUint32(54, true);
     gMask = dv.getUint32(58, true);
     bMask = dv.getUint32(62, true);
-  } else if (compression === 3 && 14 + dibHeaderSize + 12 <= pixelOffset) {
-    const maskBase = 14 + dibHeaderSize;
+  } else if (compression === 3) {
+    const maskBase = headerEnd;
+    if (maskBase + 12 > pixelOffset || maskBase + 12 > buffer.byteLength) {
+      throw new Error('BMP BI_BITFIELDS 掩膜区截断或偏移越界。');
+    }
     rMask = dv.getUint32(maskBase, true);
     gMask = dv.getUint32(maskBase + 4, true);
     bMask = dv.getUint32(maskBase + 8, true);
   }
 
-  const totalPixels = width * height;
+  // For 32-bit BI_RGB BMPs, distinguish legacy XRGB (all alpha bytes === 0, treat as opaque)
+  // from true RGBA (at least one nonzero alpha byte -> composite smoothly over white substrate).
+  let treat32BitAsOpaqueXrgb = false;
+  if (bitDepth === 32 && compression === 0) {
+    treat32BitAsOpaqueXrgb = true;
+    outerAlphaScan: for (let yOut = 0; yOut < height; yOut += 1) {
+      const fileRow = topDown ? yOut : height - 1 - yOut;
+      const rowBase = pixelOffset + fileRow * rowStride;
+      for (let x = 0; x < width; x += 1) {
+        if (bytes[rowBase + x * 4 + 3] !== 0) {
+          treat32BitAsOpaqueXrgb = false;
+          break outerAlphaScan;
+        }
+      }
+    }
+  }
+
   const luminance = new Uint8Array(totalPixels);
   const rawIndices = new Uint8Array(totalPixels);
   let maxRawIndex = 0;
@@ -197,12 +270,13 @@ export function parseBmpArrayBuffer(
           const b = extractMaskedByte(px32, bMask);
           lum = clampByte(0.299 * r + 0.587 * g + 0.114 * b);
         } else {
-          const alpha = bytes[p + 3];
           const rawLum = 0.299 * bytes[p + 2] + 0.587 * bytes[p + 1] + 0.114 * bytes[p];
-          // Blend transparent pixels over white substrate background
-          lum = alpha === 0 && bytes[p + 3] !== undefined && totalPixels > 0
-            ? clampByte(rawLum)
-            : clampByte((rawLum * alpha + 255 * (255 - alpha)) / 255);
+          if (treat32BitAsOpaqueXrgb) {
+            lum = clampByte(rawLum);
+          } else {
+            const alpha = bytes[p + 3];
+            lum = clampByte((rawLum * alpha + 255 * (255 - alpha)) / 255);
+          }
         }
         const qIdx = Math.round(((255 - lum) / 255) * 6);
         luminance[outBase + x] = lum;
@@ -214,7 +288,8 @@ export function parseBmpArrayBuffer(
 
   let paletteZeroIsLight = true;
   if (hasColorTable) {
-    paletteZeroIsLight = paletteLum[0] >= paletteLum[Math.min(maxPaletteEntries - 1, Math.max(1, maxRawIndex))];
+    paletteZeroIsLight =
+      paletteLum[0] >= paletteLum[Math.min(maxPaletteEntries - 1, Math.max(1, maxRawIndex))];
   } else {
     const corners = [
       luminance[0],
@@ -236,6 +311,8 @@ export function parseBmpArrayBuffer(
     maxRawIndex,
     luminance,
     rawIndices,
+    ...(xDpi !== undefined ? { xDpi } : {}),
+    ...(yDpi !== undefined ? { yDpi } : {}),
   };
 }
 
@@ -246,6 +323,8 @@ export interface SyntheticBmpEncodeOptions {
   /** Returns droplet level [0 .. maxLevel] at top-down pixel (x, y); 0 = white background, maxLevel = darkest ink */
   pixelLevelAt: (x: number, y: number, width: number, height: number) => number;
   maxLevel?: number;
+  xDpi?: number;
+  yDpi?: number;
 }
 
 /**
@@ -258,6 +337,8 @@ export function encodeSyntheticBmpArrayBuffer({
   bitDepth = 4,
   pixelLevelAt,
   maxLevel = 3,
+  xDpi = 254,
+  yDpi = 254,
 }: SyntheticBmpEncodeOptions): ArrayBuffer {
   const hasPalette = bitDepth <= 8;
   const paletteEntries = hasPalette ? 1 << bitDepth : 0;
@@ -285,8 +366,8 @@ export function encodeSyntheticBmpArrayBuffer({
   dv.setUint16(28, bitDepth, true);
   dv.setUint32(30, 0, true); // BI_RGB
   dv.setUint32(34, imageBytes, true);
-  dv.setInt32(38, 10000, true); // ~254 DPI (100 um/px nominal header metadata)
-  dv.setInt32(42, 10000, true);
+  dv.setInt32(38, Math.round(Math.max(1, xDpi) * METERS_PER_INCH_INV), true);
+  dv.setInt32(42, Math.round(Math.max(1, yDpi) * METERS_PER_INCH_INV), true);
   dv.setUint32(46, paletteEntries, true);
   dv.setUint32(50, 0, true);
 
@@ -356,9 +437,7 @@ export const BUILTIN_BMP_TEMPLATES: readonly BuiltinBmpTemplate[] = [
         maxLevel: 3,
         pixelLevelAt: (x, y, w, h) => {
           if (x < 4 || x >= w - 4 || y < 4 || y >= h - 4) return 0;
-          // Border 1-dpd guard frame
           if (x === 4 || x === w - 5 || y === 4 || y === h - 5) return 1;
-          // Four symmetric deep-trench functional pads (level 3) with 1-dpd perimeter collar
           const nx = (x - w * 0.5) / (w * 0.5);
           const ny = (y - h * 0.5) / (h * 0.5);
           const ax = Math.abs(nx);
@@ -367,7 +446,6 @@ export const BUILTIN_BMP_TEMPLATES: readonly BuiltinBmpTemplate[] = [
             if (ax <= 0.18 || ax >= 0.72 || ay <= 0.21 || ay >= 0.69) return 1;
             return 3;
           }
-          // Central cross bus & fine mesa checkerboard (level 1-2)
           if (ax < 0.06 || ay < 0.07) return 2;
           return (x + y) % 2 === 0 ? 1 : 0;
         },
@@ -391,12 +469,9 @@ export const BUILTIN_BMP_TEMPLATES: readonly BuiltinBmpTemplate[] = [
           const dx = x - w * 0.5;
           const dy = y - h * 0.5;
           const r = Math.hypot(dx, dy);
-          // Concentric metrology rings
           if (Math.abs(r - 11) < 1.3 || Math.abs(r - 21) < 1.3) return 3;
           if (r < 3.2) return 3;
-          // Diagonal crosshairs
           if (Math.abs(Math.abs(dx) - Math.abs(dy) * 1.25) < 1.0 && r < 31) return 2;
-          // Left & right variable-pitch vertical line pairs
           if (x >= 6 && x <= 26 && y >= 10 && y <= h - 10) {
             const period = x < 15 ? 2 : 4;
             return x % period === 0 ? 2 : 0;

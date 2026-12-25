@@ -149,7 +149,7 @@ export const Stage3ControlRail: React.FC<Stage3ControlRailProps> = ({
   const activePassBtn = controls.passCountOverride ?? (passCount === 1 || passCount === 2 || passCount === 4 || passCount === 6 ? passCount : 2);
 
   return (
-    <aside className="w-[274px] shrink-0 h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-2.5">
+    <aside className="w-full lg:w-[274px] shrink-0 h-auto lg:h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-2.5">
       <div className="space-y-2.5 text-[12.5px]">
         <div
           className="flex items-baseline justify-between gap-2 pb-2 border-b"
@@ -198,11 +198,23 @@ export const Stage3ControlRail: React.FC<Stage3ControlRailProps> = ({
             label={zh ? '平衡接触角 (控铺展 2R)' : 'Contact angle (spread 2R)'}
             symbol="θ_c"
             value={controls.contactAngleDeg}
-            min={0.5}
+            min={0.15}
             max={75.0}
-            step={controls.contactAngleDeg <= 2.5 ? 0.5 : 1.0}
+            step={
+              controls.contactAngleDeg < 1.0
+                ? 0.05
+                : controls.contactAngleDeg < 2.5
+                  ? 0.2
+                  : 0.5
+            }
             unit="°"
-            precision={1}
+            precision={
+              controls.contactAngleDeg < 0.5
+                ? 3
+                : controls.contactAngleDeg < 2.5
+                  ? 2
+                  : 1
+            }
             highlight={
               controls.contactAngleDeg < 1.5
                 ? zh ? '亚度级超铺展区' : 'Sub-degree superspreading'
@@ -210,9 +222,9 @@ export const Stage3ControlRail: React.FC<Stage3ControlRailProps> = ({
             }
             highlightTone="sage"
             chips={[
+              { label: '0.25°', value: 0.25 },
               { label: '1°', value: 1.0 },
               { label: '4°', value: 4.0 },
-              { label: '8°', value: 8.0 },
               { label: '14°', value: 14.0 },
               { label: '32°', value: 32.0 },
             ]}

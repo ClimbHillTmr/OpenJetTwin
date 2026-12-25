@@ -36,6 +36,25 @@ export interface ShareableRecipePayload {
   vm?: LevelingViscosityModel;
 }
 
+export const VALID_SUBSTRATE_PRESET_IDS: ReadonlySet<SubstratePresetId> =
+  new Set<SubstratePresetId>([
+    'high_dome_glass',
+    'low_angle_coated_glass',
+    'plasma_primed_wafer',
+    'patterned_quartz_template',
+    'custom_substrate',
+  ]);
+
+const PRESET_ID_RE = /^[a-z0-9_-]{1,80}$/;
+const MAX_RECIPE_RAW_LENGTH = 8192;
+
+function clampFinite(value: unknown, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
 export function extractShareableRecipe(
   controls: TwinControlState
 ): ShareableRecipePayload {
@@ -47,14 +66,16 @@ export function extractShareableRecipe(
     dpd: controls.dpd,
     mu: Number(controls.viscosityMpaS.toFixed(2)),
     gam: Number(controls.surfaceTensionMnM.toFixed(2)),
-    ca: Number(controls.contactAngleDeg.toFixed(2)),
+    ca: Number(controls.contactAngleDeg.toFixed(3)),
     vs: Number(controls.scanSpeedMmS.toFixed(1)),
     h0: Number(controls.baseStandoffMm.toFixed(2)),
   };
   if (typeof controls.nonVolatileSolidsRatio === 'number') {
-    payload.sol = Number(controls.nonVolatileSolidsRatio.toFixed(2));
+    payload.sol = Number(controls.nonVolatileSolidsRatio.toFixed(3));
   }
-  if (controls.substratePresetId) payload.sub = controls.substratePresetId;
+  if (controls.substratePresetId && VALID_SUBSTRATE_PRESET_IDS.has(controls.substratePresetId)) {
+    payload.sub = controls.substratePresetId;
+  }
   if (controls.latticeMode) payload.lat = controls.latticeMode;
   if (controls.passCountOverride) payload.pass = controls.passCountOverride;
   if (typeof controls.targetMeanPitchUm === 'number') {
@@ -80,15 +101,20 @@ export function decodeRecipePatchFromHash(
 ): Partial<TwinControlState> | null {
   const clean = hash.replace(/^#/, '');
   const params = new URLSearchParams(clean);
+  // URLSearchParams.get() already percent-decodes once; do not double-decode.
   const raw = params.get('r');
-  if (!raw) return null;
+  if (!raw || raw.length > MAX_RECIPE_RAW_LENGTH) return null;
 
   try {
-    const data = JSON.parse(decodeURIComponent(raw)) as ShareableRecipePayload;
-    if (!data || typeof data !== 'object') return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const data = parsed as Record<string, unknown>;
 
     const patch: Partial<TwinControlState> = {};
-    if (typeof data.p === 'string') patch.presetId = data.p;
+
+    if (typeof data.p === 'string' && PRESET_ID_RE.test(data.p)) {
+      patch.presetId = data.p;
+    }
     if (
       data.st === 'fine_multipass' ||
       data.st === 'fast_singlepass' ||
@@ -97,54 +123,53 @@ export function decodeRecipePatchFromHash(
     ) {
       patch.strategy = data.st;
     }
-    if (typeof data.v === 'number' && Number.isFinite(data.v)) {
-      patch.driveVoltageV = data.v;
+
+    const v = clampFinite(data.v, 1.0, 60.0);
+    if (v !== undefined) patch.driveVoltageV = v;
+
+    const pw = clampFinite(data.pw, 50, 20000);
+    if (pw !== undefined) patch.pulseWidthNs = pw;
+
+    const dpdRaw = clampFinite(data.dpd, 1, 6);
+    if (dpdRaw !== undefined) {
+      patch.dpd = Math.round(dpdRaw) as DpdLevel;
     }
-    if (typeof data.pw === 'number' && Number.isFinite(data.pw)) {
-      patch.pulseWidthNs = data.pw;
-    }
-    if (typeof data.dpd === 'number' && data.dpd >= 1 && data.dpd <= 6) {
-      patch.dpd = Math.round(data.dpd) as DpdLevel;
-    }
-    if (typeof data.mu === 'number' && Number.isFinite(data.mu) && data.mu > 0) {
-      patch.viscosityMpaS = data.mu;
-    }
-    if (typeof data.gam === 'number' && Number.isFinite(data.gam) && data.gam > 0) {
-      patch.surfaceTensionMnM = data.gam;
-    }
-    if (typeof data.ca === 'number' && Number.isFinite(data.ca) && data.ca > 0) {
-      patch.contactAngleDeg = data.ca;
-    }
+
+    const mu = clampFinite(data.mu, 0.5, 50.0);
+    if (mu !== undefined) patch.viscosityMpaS = mu;
+
+    const gam = clampFinite(data.gam, 10.0, 80.0);
+    if (gam !== undefined) patch.surfaceTensionMnM = gam;
+
+    const ca = clampFinite(data.ca, 0.15, 175.0);
+    if (ca !== undefined) patch.contactAngleDeg = ca;
+
+    const sol = clampFinite(data.sol, 0.01, 1.0);
+    if (sol !== undefined) patch.nonVolatileSolidsRatio = sol;
+
     if (
-      typeof data.sol === 'number' &&
-      Number.isFinite(data.sol) &&
-      data.sol >= 0.05 &&
-      data.sol <= 1.0
+      typeof data.sub === 'string' &&
+      VALID_SUBSTRATE_PRESET_IDS.has(data.sub as SubstratePresetId)
     ) {
-      patch.nonVolatileSolidsRatio = data.sol;
+      patch.substratePresetId = data.sub as SubstratePresetId;
     }
-    if (typeof data.sub === 'string') {
-      patch.substratePresetId = data.sub;
-    }
-    if (typeof data.vs === 'number' && Number.isFinite(data.vs) && data.vs > 0) {
-      patch.scanSpeedMmS = data.vs;
-    }
-    if (typeof data.h0 === 'number' && Number.isFinite(data.h0) && data.h0 > 0) {
-      patch.baseStandoffMm = data.h0;
-    }
+
+    const vs = clampFinite(data.vs, 1.0, 1000.0);
+    if (vs !== undefined) patch.scanSpeedMmS = vs;
+
+    const h0 = clampFinite(data.h0, 0.1, 10.0);
+    if (h0 !== undefined) patch.baseStandoffMm = h0;
+
     if (data.lat === 'rect' || data.lat === 'hex') {
       patch.latticeMode = data.lat;
     }
     if (data.pass === 1 || data.pass === 2 || data.pass === 4 || data.pass === 6) {
       patch.passCountOverride = data.pass;
     }
-    if (
-      typeof data.pitch === 'number' &&
-      Number.isFinite(data.pitch) &&
-      data.pitch > 0
-    ) {
-      patch.targetMeanPitchUm = data.pitch;
-    }
+
+    const pitch = clampFinite(data.pitch, 5.0, 500.0);
+    if (pitch !== undefined) patch.targetMeanPitchUm = pitch;
+
     if (data.fov === 0.5 || data.fov === 0.8 || data.fov === 1.6) {
       patch.levelingPatchSizeMm = data.fov;
     }
@@ -154,6 +179,7 @@ export function decodeRecipePatchFromHash(
     if (data.vm === 'exponential' || data.vm === 'krieger_dougherty') {
       patch.levelingViscosityModel = data.vm;
     }
+
     return patch;
   } catch {
     return null;

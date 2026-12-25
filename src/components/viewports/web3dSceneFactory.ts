@@ -27,6 +27,9 @@ export interface Web3DSceneHandles {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
+  gridHelper: THREE.GridHelper;
+  gridThemeKey: string;
+  cachedRainNozzleIndices: number[];
   headGroup: THREE.Group;
   headBody: THREE.Mesh;
   headEdges: THREE.LineSegments;
@@ -55,6 +58,78 @@ export interface Web3DSceneHandles {
 }
 
 /**
+ * Safe replacement for Three.js r170 `BufferGeometry.setFromPoints()` on dynamic line geometries.
+ * Three.js r170 iterates `0..positionAttribute.count-1` instead of `points.length`, throwing a
+ * `TypeError` when shrinking or truncating when growing. This helper writes in-place with
+ * `setDrawRange` when capacity suffices and disposes + reallocates cleanly when growing.
+ */
+export function updateLineGeometryPoints(
+  line: { geometry: THREE.BufferGeometry },
+  points: readonly THREE.Vector3[]
+): void {
+  const count = points.length;
+  const existingAttr = line.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+
+  if (existingAttr && existingAttr.count >= count) {
+    const arr = existingAttr.array as Float32Array;
+    for (let i = 0; i < count; i += 1) {
+      const pt = points[i];
+      arr[i * 3] = pt.x;
+      arr[i * 3 + 1] = pt.y;
+      arr[i * 3 + 2] = pt.z;
+    }
+    existingAttr.needsUpdate = true;
+    line.geometry.setDrawRange(0, count);
+    if (count > 0) {
+      line.geometry.computeBoundingSphere();
+    }
+    return;
+  }
+
+  const nextGeom = new THREE.BufferGeometry();
+  const positions = new Float32Array(count * 3);
+  for (let i = 0; i < count; i += 1) {
+    const pt = points[i];
+    positions[i * 3] = pt.x;
+    positions[i * 3 + 1] = pt.y;
+    positions[i * 3 + 2] = pt.z;
+  }
+  nextGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  nextGeom.setDrawRange(0, count);
+  if (count > 0) {
+    nextGeom.computeBoundingSphere();
+  }
+  line.geometry.dispose();
+  line.geometry = nextGeom;
+}
+
+/**
+ * Replaces a Three.js `GridHelper` with updated theme major/minor colors, disposing old GPU buffers.
+ */
+export function replaceSceneGridHelper(
+  scene: THREE.Scene,
+  oldGrid: THREE.GridHelper,
+  size: number,
+  divisions: number,
+  majorColor: string,
+  minorColor: string,
+  zPos: number
+): THREE.GridHelper {
+  scene.remove(oldGrid);
+  oldGrid.geometry.dispose();
+  if (Array.isArray(oldGrid.material)) {
+    for (const mat of oldGrid.material) mat.dispose();
+  } else {
+    oldGrid.material.dispose();
+  }
+  const nextGrid = new THREE.GridHelper(size, divisions, majorColor, minorColor);
+  nextGrid.rotation.x = Math.PI / 2;
+  nextGrid.position.z = zPos;
+  scene.add(nextGrid);
+  return nextGrid;
+}
+
+/**
  * Constructs Three.js scene, lights, wafer surface, leveling ROI frame,
  * stage trajectory group, multi-row printhead group, and InstancedMesh pools.
  */
@@ -80,7 +155,7 @@ export function createWeb3DSceneHandles(
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(width, height);
-  container.innerHTML = '';
+  container.replaceChildren();
   container.appendChild(renderer.domElement);
 
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -227,6 +302,9 @@ export function createWeb3DSceneHandles(
     scene,
     camera,
     controls,
+    gridHelper,
+    gridThemeKey: `${pal.web3dGridMajor}|${pal.web3dGridMinor}`,
+    cachedRainNozzleIndices: [],
     headGroup,
     headBody,
     headEdges,

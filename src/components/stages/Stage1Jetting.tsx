@@ -69,31 +69,106 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
   const resolvedTheme = isNight ? 'dark' : 'light';
   const { preset, scale1, scale3, scale4, stageWindow, envelope } = snapshot;
 
-  useEffect(() => {
+  const drawOscRef = useRef<() => void>(() => {});
+  const drawDerbyRef = useRef<() => void>(() => {});
+  const drawFlightRef = useRef<() => void>(() => {});
+  const drawStrobeRef = useRef<(now: number) => void>(() => {});
+
+  drawOscRef.current = () => {
     const canvas = oscCanvasRef.current;
     if (!canvas) return;
-    const draw = () => {
-      renderAcousticsOscilloscopeCanvas({
-        canvas,
-        pal: getCanvasPalette(resolvedTheme),
-        isLight: !isNight,
-        zh,
-        trace: scale1.waveformTrace,
-        waveformPhases: scale1.waveformPhases,
-        dpd: controls.dpd,
-        driveVoltageV: scale1.effectiveDriveVoltageV,
-        thresholdVoltageV: preset.waveform.threshold_voltage_v,
-        tailBrakingFactor: scale1.tailBrakingFactor,
-        strobeTimeUs: strobeUs,
-        strobeKinematics: scale1.strobeKinematics,
-        meniscusPressureMbar: controls.meniscusPressureMbar,
-      });
-    };
-    draw();
+    renderAcousticsOscilloscopeCanvas({
+      canvas,
+      pal: getCanvasPalette(resolvedTheme),
+      isLight: !isNight,
+      zh,
+      trace: scale1.waveformTrace,
+      waveformPhases: scale1.waveformPhases,
+      dpd: controls.dpd,
+      driveVoltageV: scale1.effectiveDriveVoltageV,
+      thresholdVoltageV: preset.waveform.threshold_voltage_v,
+      tailBrakingFactor: scale1.tailBrakingFactor,
+      strobeTimeUs: strobeUs,
+      strobeKinematics: scale1.strobeKinematics,
+      meniscusPressureMbar: controls.meniscusPressureMbar,
+    });
+  };
+
+  drawDerbyRef.current = () => {
+    const canvas = derbyCanvasRef.current;
+    if (!canvas) return;
+    renderDerbyEnvelopeCanvas({
+      canvas,
+      pal: getCanvasPalette(resolvedTheme),
+      isLight: !isNight,
+      zh,
+      scale1,
+      satelliteFree: envelope.satellite_free,
+    });
+  };
+
+  drawFlightRef.current = () => {
+    const canvas = flightCanvasRef.current;
+    if (!canvas) return;
+    renderFlightTrajectoryCanvas({
+      canvas,
+      pal: getCanvasPalette(resolvedTheme),
+      isLight: !isNight,
+      zh,
+      standoffMm: controls.baseStandoffMm,
+      scanSpeedMmS: controls.scanSpeedMmS,
+      mainVolumePl: scale1.mainDropVolumePl,
+      initialVelocityMS: scale1.initialVelocityMS,
+      fluidDensityKgM3: preset.fluid.density_kg_m3,
+      isJetting: scale1.isJetting,
+      scale3Status: scale3.status,
+      hasSatellite: scale1.hasSatellite,
+      satelliteVolumePl: scale1.satelliteVolumePl,
+      satelliteVelocityMS: scale1.satelliteVelocityMS,
+      flightPhase01: playing ? flightPhaseRef.current : strobeRef.current / 99,
+      strobeTimeUs: strobeRef.current,
+    });
+  };
+
+  drawStrobeRef.current = (now: number) => {
+    const strobeCanvas = strobeCanvasRef.current;
+    if (!strobeCanvas) return;
+    renderMeniscusStrobeCanvas({
+      canvas: strobeCanvas,
+      pal: getCanvasPalette(resolvedTheme),
+      resolvedTheme,
+      zh,
+      nowMs: now,
+      tUs: strobeRef.current,
+      dpd: controls.dpd,
+      nozzleRadiusUm: preset.geometry.nozzle_radius_um,
+      scale1,
+      scale3Status: scale3.status,
+      meniscusPressureMbar: controls.meniscusPressureMbar,
+    });
+  };
+
+  // Mount-only ResizeObservers: never torn down on 30 Hz strobeUs updates
+  useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(draw);
-    ro.observe(canvas);
-    return () => ro.disconnect();
+    const observers: ResizeObserver[] = [];
+    const bind = (el: HTMLCanvasElement | null, cb: () => void) => {
+      if (!el) return;
+      const ro = new ResizeObserver(cb);
+      ro.observe(el);
+      observers.push(ro);
+    };
+    bind(oscCanvasRef.current, () => drawOscRef.current());
+    bind(derbyCanvasRef.current, () => drawDerbyRef.current());
+    bind(flightCanvasRef.current, () => drawFlightRef.current());
+    bind(strobeCanvasRef.current, () => drawStrobeRef.current(performance.now()));
+    return () => {
+      for (const ro of observers) ro.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    drawOscRef.current();
   }, [
     controls.dpd,
     controls.meniscusPressureMbar,
@@ -110,53 +185,13 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
   ]);
 
   useEffect(() => {
-    const canvas = derbyCanvasRef.current;
-    if (!canvas) return;
-    const draw = () => {
-      renderDerbyEnvelopeCanvas({
-        canvas,
-        pal: getCanvasPalette(resolvedTheme),
-        isLight: !isNight,
-        zh,
-        scale1,
-        satelliteFree: envelope.satellite_free,
-      });
-    };
-    draw();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(draw);
-    ro.observe(canvas);
-    return () => ro.disconnect();
+    drawDerbyRef.current();
   }, [envelope.satellite_free, isNight, resolvedTheme, scale1, zh]);
 
   useEffect(() => {
-    const canvas = flightCanvasRef.current;
-    if (!canvas) return;
-    const drawFlight = () => {
-      renderFlightTrajectoryCanvas({
-        canvas,
-        pal: getCanvasPalette(resolvedTheme),
-        isLight: !isNight,
-        zh,
-        standoffMm: controls.baseStandoffMm,
-        scanSpeedMmS: controls.scanSpeedMmS,
-        mainVolumePl: scale1.mainDropVolumePl,
-        initialVelocityMS: scale1.initialVelocityMS,
-        fluidDensityKgM3: preset.fluid.density_kg_m3,
-        isJetting: scale1.isJetting,
-        scale3Status: scale3.status,
-        hasSatellite: scale1.hasSatellite,
-        satelliteVolumePl: scale1.satelliteVolumePl,
-        satelliteVelocityMS: scale1.satelliteVelocityMS,
-        flightPhase01: playing ? flightPhaseRef.current : strobeRef.current / 99,
-        strobeTimeUs: strobeRef.current,
-      });
-    };
-    drawFlight();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(drawFlight);
-    ro.observe(canvas);
-    return () => ro.disconnect();
+    // While playing, the single rAF loop drives flightCanvas without double-drawing
+    if (playing) return;
+    drawFlightRef.current();
   }, [
     controls.baseStandoffMm,
     controls.scanSpeedMmS,
@@ -175,103 +210,58 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
     zh,
   ]);
 
+  // Draw strobe once when paused or scrubbed (0% idle CPU/GPU)
   useEffect(() => {
+    if (playing) return;
+    drawStrobeRef.current(performance.now());
+  }, [
+    controls.dpd,
+    controls.meniscusPressureMbar,
+    isNight,
+    playing,
+    preset.geometry.nozzle_radius_um,
+    resolvedTheme,
+    scale1,
+    scale3.status,
+    strobeUs,
+    zh,
+  ]);
+
+  // Only schedule rAF while playing === true; does NOT depend on strobeUs
+  useEffect(() => {
+    if (!playing) return;
+
     let rafId = 0;
     let lastTs = performance.now();
     let uiSyncCounter = 0;
-
-    const drawStrobeAndFlight = (now: number) => {
-      const pal = getCanvasPalette(resolvedTheme);
-      const strobeCanvas = strobeCanvasRef.current;
-      if (strobeCanvas) {
-        renderMeniscusStrobeCanvas({
-          canvas: strobeCanvas,
-          pal,
-          resolvedTheme,
-          zh,
-          nowMs: now,
-          tUs: strobeRef.current,
-          dpd: controls.dpd,
-          nozzleRadiusUm: preset.geometry.nozzle_radius_um,
-          scale1,
-          scale3Status: scale3.status,
-          meniscusPressureMbar: controls.meniscusPressureMbar,
-        });
-      }
-      if (playing) {
-        const flightCanvas = flightCanvasRef.current;
-        if (flightCanvas) {
-          renderFlightTrajectoryCanvas({
-            canvas: flightCanvas,
-            pal,
-            isLight: !isNight,
-            zh,
-            standoffMm: controls.baseStandoffMm,
-            scanSpeedMmS: controls.scanSpeedMmS,
-            mainVolumePl: scale1.mainDropVolumePl,
-            initialVelocityMS: scale1.initialVelocityMS,
-            fluidDensityKgM3: preset.fluid.density_kg_m3,
-            isJetting: scale1.isJetting,
-            scale3Status: scale3.status,
-            hasSatellite: scale1.hasSatellite,
-            satelliteVolumePl: scale1.satelliteVolumePl,
-            satelliteVelocityMS: scale1.satelliteVelocityMS,
-            flightPhase01: flightPhaseRef.current,
-            strobeTimeUs: strobeRef.current,
-          });
-        }
-      }
-    };
 
     const tick = (now: number) => {
       const dtS = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
 
-      if (playing) {
-        const baseRateUsPerS = slowMo ? 6 : 22;
-        strobeRef.current = advanceStrobeClockUs(strobeRef.current, dtS, baseRateUsPerS);
-        flightPhaseRef.current = (flightPhaseRef.current + dtS * (slowMo ? 0.22 : 0.62)) % 1.0;
-        uiSyncCounter += 1;
-        if (
-          uiSyncCounter % 2 === 0 &&
-          Math.abs(strobeRef.current - lastSyncedStrobeRef.current) >= 0.1
-        ) {
-          const nextUs = Math.min(99, Number(strobeRef.current.toFixed(1)));
-          lastSyncedStrobeRef.current = nextUs;
-          setStrobeUs(nextUs);
-        }
+      const baseRateUsPerS = slowMo ? 6 : 22;
+      strobeRef.current = advanceStrobeClockUs(strobeRef.current, dtS, baseRateUsPerS);
+      flightPhaseRef.current = (flightPhaseRef.current + dtS * (slowMo ? 0.22 : 0.62)) % 1.0;
+      uiSyncCounter += 1;
+      if (
+        uiSyncCounter % 2 === 0 &&
+        Math.abs(strobeRef.current - lastSyncedStrobeRef.current) >= 0.1
+      ) {
+        const nextUs = Math.min(99, Number(strobeRef.current.toFixed(1)));
+        lastSyncedStrobeRef.current = nextUs;
+        setStrobeUs(nextUs);
       }
 
-      drawStrobeAndFlight(now);
+      drawStrobeRef.current(now);
+      drawFlightRef.current();
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
-    const strobeRo =
-      typeof ResizeObserver !== 'undefined' && strobeCanvasRef.current
-        ? new ResizeObserver(() => drawStrobeAndFlight(performance.now()))
-        : null;
-    if (strobeRo && strobeCanvasRef.current) strobeRo.observe(strobeCanvasRef.current);
-
     return () => {
       cancelAnimationFrame(rafId);
-      strobeRo?.disconnect();
     };
-  }, [
-    controls.baseStandoffMm,
-    controls.dpd,
-    controls.meniscusPressureMbar,
-    controls.scanSpeedMmS,
-    isNight,
-    playing,
-    preset.fluid.density_kg_m3,
-    preset.geometry.nozzle_radius_um,
-    resolvedTheme,
-    scale1,
-    scale3.status,
-    slowMo,
-    zh,
-  ]);
+  }, [playing, slowMo]);
 
   const jumpToUs = (targetUs: number) => {
     const clamped = Math.max(0, Math.min(99, targetUs));
@@ -364,9 +354,9 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
     Math.max(0, controls.scanSpeedMmS * scale4.nominalFlightTimeUs * 1e-3 - scale4.couetteDriftUm);
 
   return (
-    <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2.5 overflow-y-auto lg:overflow-hidden">
       {/* Flat Left Control Rail (zero nested card-in-card cages, zero pre-heading eyebrows) */}
-      <aside className="w-[272px] shrink-0 h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-3">
+      <aside className="w-full lg:w-[272px] shrink-0 h-auto lg:h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-3">
         <div className="space-y-3">
           <div
             className="flex items-center justify-between gap-2 pb-2 border-b"
@@ -614,8 +604,8 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
 
       {/* Main 2x2 Workspace */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
-        <div className="flex-[52] min-h-0 grid grid-cols-12 gap-2">
-          <section className="col-span-7 min-h-0 ojt-card flex flex-col overflow-hidden">
+        <div className="flex-[52] min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2">
+          <section className="lg:col-span-7 min-h-[240px] lg:min-h-0 ojt-card flex flex-col overflow-hidden">
             <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Activity className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
@@ -676,7 +666,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
             </div>
           </section>
 
-          <section className="col-span-5 min-h-0 ojt-card flex flex-col overflow-hidden">
+          <section className="lg:col-span-5 min-h-[240px] lg:min-h-0 ojt-card flex flex-col overflow-hidden">
             <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
               <h3 className="ojt-panel-title truncate">
                 {zh ? '喷孔弯月面拉丝与断裂频闪' : 'Meniscus and ligament pinch-off strobe'}
@@ -733,8 +723,8 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
           </section>
         </div>
 
-        <div className="flex-[48] min-h-0 grid grid-cols-12 gap-2">
-          <section className="col-span-7 min-h-0 ojt-card flex flex-col overflow-hidden">
+        <div className="flex-[48] min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2">
+          <section className="lg:col-span-7 min-h-[240px] lg:min-h-0 ojt-card flex flex-col overflow-hidden">
             <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Wind className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--sage)' }} />
@@ -758,7 +748,7 @@ export const Stage1Jetting: React.FC<Stage1JettingProps> = ({
             <canvas ref={flightCanvasRef} className="w-full flex-1 min-h-0" />
           </section>
 
-          <div className="col-span-5 min-h-0 flex flex-col gap-2">
+          <div className="lg:col-span-5 min-h-[240px] lg:min-h-0 flex flex-col gap-2">
             <section className="flex-1 min-h-0 ojt-card flex flex-col overflow-hidden">
               <div className="ojt-viewport-head shrink-0 flex items-center justify-between px-3 py-1.5">
                 <h3 className="ojt-panel-title truncate">

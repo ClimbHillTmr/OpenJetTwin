@@ -18,7 +18,6 @@ import type {
   BmpPolarityMode,
   BmpSimulationConfig,
   CoupledTwinSnapshot,
-  ParsedBmpRaster,
   TwinControlState,
 } from '../../contracts/index.ts';
 import {
@@ -28,8 +27,15 @@ import {
 import {
   BUILTIN_BMP_TEMPLATES,
   encodeSyntheticBmpArrayBuffer,
+  MAX_BMP_FILE_BYTES,
   parseBmpArrayBuffer,
+  type ParsedBmpRasterWithDpi,
 } from '../../utils/bmpCodec.ts';
+
+type ExtendedBmpSimulationConfig = BmpSimulationConfig & {
+  raster: ParsedBmpRasterWithDpi;
+  companionPassRasters?: readonly ParsedBmpRasterWithDpi[];
+};
 import { getCanvasPalette, type Language } from '../../utils/themeAndI18n.ts';
 import { StepperControl } from '../dock';
 import {
@@ -90,7 +96,10 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
   const rows = Math.max(1, preset.geometry.rows);
   const singleRowMode = rows > 1 && controls.rowMode === 'single_row_collinear';
   const isImportedJob = swathPlan.patternSource === 'imported_job' && Boolean(controls.importedJob);
-  const activeBmp = controls.bmpConfig?.enabled ? controls.bmpConfig : undefined;
+  const activeBmp = controls.bmpConfig?.enabled
+    ? (controls.bmpConfig as ExtendedBmpSimulationConfig)
+    : undefined;
+  const companionPasses = activeBmp?.companionPassRasters ?? [];
   const abcEnabled = controls.abcPhaseCompensation !== false;
   const phasesCount = Math.max(1, preset.geometry.shared_wall_phases);
 
@@ -338,16 +347,25 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
     [activePass, headXNorm, snapshot]
   );
 
-  const loadParsedBmp = (raster: ParsedBmpRaster) => {
-    const autoTranspose = raster.height > raster.width * 2.4;
-    onLoadBmp({
+  const loadParsedBmp = (raster: ParsedBmpRasterWithDpi) => {
+    const hasDpi =
+      typeof raster.xDpi === 'number' &&
+      raster.xDpi >= 50 &&
+      typeof raster.yDpi === 'number' &&
+      raster.yDpi >= 50;
+    const autoTranspose = hasDpi
+      ? raster.height / raster.yDpi! > (raster.width / raster.xDpi!) * 2.4
+      : raster.height > raster.width * 2.4;
+    const nextCfg: ExtendedBmpSimulationConfig = {
       enabled: true,
       raster,
       polarity: 'auto',
       transposeXY: autoTranspose,
       scalingMode: activeBmp?.scalingMode ?? 'fit_active_zone',
       showUnderlayInVp3: true,
-    });
+      companionPassRasters: undefined,
+    };
+    onLoadBmp(nextCfg);
     setBmpError(null);
   };
 
@@ -364,6 +382,14 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
 
   const handleBmpFile = (file?: File) => {
     if (!file) return;
+    if (file.size > MAX_BMP_FILE_BYTES) {
+      setBmpError(
+        zh
+          ? `BMP 文件体积超限（${(file.size / (1024 * 1024)).toFixed(1)} MB > 20 MB 安全上限）。`
+          : `BMP file exceeds 20 MB safety cap (${(file.size / (1024 * 1024)).toFixed(1)} MB).`
+      );
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (!(reader.result instanceof ArrayBuffer)) return;
@@ -375,6 +401,59 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
       }
     };
     reader.readAsArrayBuffer(file);
+  };
+
+  const handleAttachCompanionBmps = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || !activeBmp) return;
+    const files = Array.from(fileList);
+    const nextCompanions: ParsedBmpRasterWithDpi[] = [...companionPasses];
+
+    for (const file of files) {
+      if (file.size > MAX_BMP_FILE_BYTES) {
+        setBmpError(
+          zh
+            ? `伴随趟次文件 "${file.name}" 超过 20 MB 上限。`
+            : `Companion pass "${file.name}" exceeds 20 MB safety cap.`
+        );
+        return;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        const parsed = parseBmpArrayBuffer(buf, file.name);
+        if (
+          parsed.width !== activeBmp.raster.width ||
+          parsed.height !== activeBmp.raster.height
+        ) {
+          setBmpError(
+            zh
+              ? `伴随趟次 "${file.name}" 尺寸 (${parsed.width}×${parsed.height}) 与主图 (${activeBmp.raster.width}×${activeBmp.raster.height}) 不一致。`
+              : `Companion pass "${file.name}" (${parsed.width}×${parsed.height}) does not match primary BMP (${activeBmp.raster.width}×${activeBmp.raster.height}).`
+          );
+          return;
+        }
+        nextCompanions.push(parsed);
+      } catch (err) {
+        setBmpError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
+
+    const updated: ExtendedBmpSimulationConfig = {
+      ...activeBmp,
+      companionPassRasters: nextCompanions,
+    };
+    onLoadBmp(updated);
+    setBmpError(null);
+  };
+
+  const handleRemoveCompanionBmp = (removeIndex: number) => {
+    if (!activeBmp) return;
+    const nextCompanions = companionPasses.filter((_, idx) => idx !== removeIndex);
+    const updated: ExtendedBmpSimulationConfig = {
+      ...activeBmp,
+      companionPassRasters: nextCompanions.length > 0 ? nextCompanions : undefined,
+    };
+    onLoadBmp(updated);
   };
 
   const handleToggleInvertBmp = () => {
@@ -451,9 +530,9 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
           : 'rect';
 
   return (
-    <div className="flex-1 min-h-0 flex gap-2.5 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2.5 overflow-y-auto lg:overflow-hidden">
       {/* Flat Left Control Rail (zero nested card-in-card cages, zero pre-heading eyebrows) */}
-      <aside className="w-[272px] shrink-0 h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-3">
+      <aside className="w-full lg:w-[272px] shrink-0 h-auto lg:h-full ojt-rail flex flex-col justify-between overflow-y-auto ojt-scroll p-3 gap-3">
         <div className="space-y-3 text-[12.5px]">
           <div
             className="flex items-center justify-between gap-2 pb-2 border-b"
@@ -552,40 +631,132 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
             </label>
 
             {activeBmp && (
-              <div className="ojt-segmented w-full">
-                <button
-                  type="button"
-                  onClick={handleToggleInvertBmp}
-                  className="ojt-seg-btn"
+              <div className="space-y-1.5">
+                <div className="ojt-segmented w-full">
+                  <button
+                    type="button"
+                    onClick={handleToggleInvertBmp}
+                    className="ojt-seg-btn"
+                  >
+                    {zh ? '反相' : 'Invert'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onLoadBmp({
+                        ...activeBmp,
+                        scalingMode:
+                          activeBmp.scalingMode === 'fit_active_zone'
+                            ? 'physical_pitch'
+                            : 'fit_active_zone',
+                      })
+                    }
+                    className="ojt-seg-btn"
+                  >
+                    {activeBmp.scalingMode === 'fit_active_zone' ? (zh ? '铺满视场' : 'Fit die') : '1:1'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={activeBmp.transposeXY}
+                    onClick={() =>
+                      onLoadBmp({ ...activeBmp, transposeXY: !activeBmp.transposeXY })
+                    }
+                    className={`ojt-seg-btn ${activeBmp.transposeXY ? 'is-active' : ''}`}
+                  >
+                    <RotateCw className="h-3 w-3" />
+                    <span>90°</span>
+                  </button>
+                </div>
+
+                {activeBmp.raster.xDpi && activeBmp.raster.yDpi && (
+                  <div className="flex items-center justify-between gap-1.5 text-[11.5px] ojt-tabular px-1">
+                    <span style={{ color: 'var(--muted)' }}>
+                      {zh ? '头信息 DPI' : 'Header DPI'}:{' '}
+                      <strong style={{ color: 'var(--ink)' }}>
+                        {Math.round(activeBmp.raster.xDpi)}×{Math.round(activeBmp.raster.yDpi)}
+                      </strong>
+                    </span>
+                    {(() => {
+                      const detectedScanDpi = Math.round(
+                        activeBmp.transposeXY
+                          ? activeBmp.raster.yDpi!
+                          : activeBmp.raster.xDpi!
+                      );
+                      if (
+                        detectedScanDpi >= 100 &&
+                        detectedScanDpi <= 10000 &&
+                        controls.encoderXdpi !== detectedScanDpi
+                      ) {
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeControls({ encoderXdpi: detectedScanDpi })
+                            }
+                            className="ojt-pill-accent px-1.5 py-0.5 text-[11px] font-semibold cursor-pointer"
+                            title={
+                              zh
+                                ? '将扫描编码器 XDPI 同步为 BMP 头解析值'
+                                : 'Sync encoder XDPI to BMP header DPI'
+                            }
+                          >
+                            {zh ? `同步 ${detectedScanDpi}` : `Sync ${detectedScanDpi}`}
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
+                  </div>
+                )}
+
+                <label
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-dashed px-2 py-1 text-[11.5px] cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    borderColor: 'var(--line-strong)',
+                    color: 'var(--ink-secondary)',
+                  }}
                 >
-                  {zh ? '反相' : 'Invert'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onLoadBmp({
-                      ...activeBmp,
-                      scalingMode:
-                        activeBmp.scalingMode === 'fit_active_zone'
-                          ? 'physical_pitch'
-                          : 'fit_active_zone',
-                    })
-                  }
-                  className="ojt-seg-btn"
-                >
-                  {activeBmp.scalingMode === 'fit_active_zone' ? (zh ? '铺满视场' : 'Fit die') : '1:1'}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={activeBmp.transposeXY}
-                  onClick={() =>
-                    onLoadBmp({ ...activeBmp, transposeXY: !activeBmp.transposeXY })
-                  }
-                  className={`ojt-seg-btn ${activeBmp.transposeXY ? 'is-active' : ''}`}
-                >
-                  <RotateCw className="h-3 w-3" />
-                  <span>90°</span>
-                </button>
+                  <Upload className="h-3 w-3" />
+                  <span>
+                    {zh
+                      ? `附加多趟伴随 .bmp (${companionPasses.length})`
+                      : `Attach companion pass .bmp (${companionPasses.length})`}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".bmp,image/bmp,image/x-bmp"
+                    multiple
+                    onChange={(e) => {
+                      void handleAttachCompanionBmps(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+
+                {companionPasses.length > 0 && (
+                  <div className="space-y-1">
+                    {companionPasses.map((cp, idx) => (
+                      <div
+                        key={`${cp.fileName}-${idx}`}
+                        className="ojt-subcard px-2 py-1 flex items-center justify-between gap-1.5 text-[11.5px]"
+                      >
+                        <span className="truncate ojt-tabular" style={{ color: 'var(--ink-secondary)' }}>
+                          P{idx + 2}: {cp.fileName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCompanionBmp(idx)}
+                          className="ojt-btn !px-1 !py-0.5 !text-[10.5px] shrink-0"
+                          aria-label={zh ? `移除伴随图 ${cp.fileName}` : `Remove ${cp.fileName}`}
+                        >
+                          <Trash2 className="h-3 w-3" style={{ color: 'var(--alert)' }} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -773,8 +944,8 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
       </aside>
 
       {/* Main Workspace */}
-      <div className="flex-1 min-w-0 min-h-0 grid grid-cols-12 gap-2">
-        <section className="col-span-8 min-h-0 ojt-card flex flex-col overflow-hidden">
+      <div className="flex-1 min-w-0 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2">
+        <section className="lg:col-span-8 min-h-[360px] lg:min-h-0 ojt-card flex flex-col overflow-hidden">
           <div className="ojt-viewport-head shrink-0 flex items-center justify-between gap-2 px-3 py-1.5">
             <h3 className="ojt-panel-title truncate">
               {zh ? '逐趟扫描路径与落点回放' : 'Pass-by-pass swath playback'}
@@ -917,7 +1088,7 @@ export const Stage2Plan: React.FC<Stage2PlanProps> = ({
         </section>
 
         {/* Right Companion Column */}
-        <div className="col-span-4 min-h-0 flex flex-col gap-2">
+        <div className="lg:col-span-4 min-h-0 flex flex-col gap-2">
           <section className="shrink-0 ojt-card overflow-hidden">
             <div className="ojt-viewport-head px-3 py-1.5 flex items-center justify-between gap-2">
               <h3 className="ojt-panel-title truncate">
