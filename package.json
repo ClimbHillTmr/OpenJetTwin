@@ -6,11 +6,17 @@
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": "./src/core/index.ts",
-    "./core": "./src/core/index.ts"
+    ".": {
+      "types": "./dist-core/index.d.ts",
+      "import": "./dist-core/index.js"
+    },
+    "./core": {
+      "types": "./dist-core/index.d.ts",
+      "import": "./dist-core/index.js"
+    }
   },
   "bin": {
-    "openjettwin": "./scripts/cli.mjs"
+    "openjettwin": "./dist-core/cli.mjs"
   },
   "keywords": [
     "inkjet-printing",
@@ -24,12 +30,14 @@
     "semiconductor-applications"
   ],
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "dev": "vite",
     "cli": "node --experimental-strip-types scripts/cli.mjs",
     "bench:literature": "node --experimental-strip-types scripts/verify_literature_benchmarks.mjs",
     "audit:compliance": "node scripts/audit_compliance.mjs",
     "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs tests/*.test.ts",
-    "build": "npm run audit:compliance && tsc -b && vite build",
+    "build:core": "node -e \"require('node:fs').rmSync('dist-core', { recursive: true, force: true });\" && esbuild src/core/index.ts --bundle --format=esm --platform=node --target=node20 --outfile=dist-core/index.js && esbuild scripts/cli.mjs --bundle --format=esm --platform=node --target=node20 --outfile=dist-core/cli.mjs && tsc -p tsconfig.core.json && node -e \"const fs=require('node:fs'),path=require('node:path'); const fix=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name); if(e.isDirectory()) fix(p); else if(e.name.endsWith('.d.ts')) fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace(/(from\\s+['\\\"][^'\\\"]+)\\.ts(['\\\"])/g,(_,a,b)=>a+'.js'+b));}}; fix('dist-core/types'); fs.writeFileSync('dist-core/index.d.ts', 'export * from \\'./types/core/index.js\\';\\n'); fs.chmodSync('dist-core/cli.mjs', 0o755);\"",
+    "build": "npm run audit:compliance && tsc -b && vite build && npm run build:core",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -43,9 +51,9 @@
     "@types/react-dom": "18.3.1",
     "@types/three": "0.170.0",
     "autoprefixer": "10.4.20",
-    "postcss": "8.4.49",
+    "postcss": "^8.5.35",
     "tailwindcss": "3.4.15",
     "typescript": "5.6.3",
-    "vite": "5.4.11"
+    "vite": "^6.4.6"
   }
 }

@@ -13,8 +13,11 @@
  *    `presets/*.json` against `schemas/printhead_preset.schema.json` and all
  *    `examples/*.json` against `schemas/jetting_job.schema.json`.
  * 4. All relative file/directory links in Markdown documentation resolve cleanly.
- * 5. Optional `--include-dist` scans built artifacts in `dist/`.
- * 6. Optional `--check-git` audits reachable HEAD commit messages.
+ * 5. Optional `--include-dist` scans built artifacts in `dist/` and `dist-core/`.
+ * 6. Optional `--check-git` audits reachable HEAD commit messages (or `--git-range <revspec>`).
+ * 7. Optional `--schema-only` enforces JSON Schema & Markdown link integrity while skipping
+ *    proprietary token scans (intended for private experimental branches).
+ * 8. Optional `--root <dir>` audits a specific exported directory snapshot.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -24,18 +27,44 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = path.resolve(__dirname, '..');
 
-const args = new Set(process.argv.slice(2));
-const INCLUDE_DIST = args.has('--include-dist');
-const CHECK_GIT = args.has('--check-git');
+const argv = process.argv.slice(2);
+let INCLUDE_DIST = false;
+let CHECK_GIT = false;
+let SCHEMA_ONLY = false;
+let ROOT = REPO_ROOT;
+let GIT_RANGE = '';
+
+for (let i = 0; i < argv.length; i += 1) {
+  const arg = argv[i];
+  if (arg === '--include-dist') {
+    INCLUDE_DIST = true;
+  } else if (arg === '--check-git') {
+    CHECK_GIT = true;
+  } else if (arg === '--schema-only') {
+    SCHEMA_ONLY = true;
+  } else if (arg === '--root' && argv[i + 1]) {
+    ROOT = path.resolve(argv[i + 1]);
+    i += 1;
+  } else if (arg.startsWith('--root=')) {
+    ROOT = path.resolve(arg.slice('--root='.length));
+  } else if (arg === '--git-range' && argv[i + 1]) {
+    GIT_RANGE = argv[i + 1];
+    i += 1;
+  } else if (arg.startsWith('--git-range=')) {
+    GIT_RANGE = arg.slice('--git-range='.length);
+  }
+}
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist-ssr']);
 if (!INCLUDE_DIST) {
   IGNORED_DIRS.add('dist');
+  IGNORED_DIRS.add('dist-core');
 }
 
-const SKIP_CONTENT_FILES = new Set(['package-lock.json', 'tsconfig.tsbuildinfo']);
+// Root-scoped relative paths skipped from token content scanning
+const SKIP_CONTENT_ROOT_FILES = new Set(['package-lock.json', 'tsconfig.tsbuildinfo']);
 
 // SHA-256 (16-hex prefix) of prohibited binary / encrypted / layout file extensions
 const BLOCKED_EXT_HASHES = new Set([
@@ -127,6 +156,30 @@ const BLOCKED_TOKEN_HASHES = new Set([
   'd2c5bb19dabe8f0d',
   '20e6cdc023d70f5d',
   '344bb1bbd73a1124',
+  // SHA-256 (16-hex prefix) of restricted private-branch UI, script & preset sentinel tokens
+  'b854f4aa975a1920',
+  'b3f761fcdb9ce785',
+  '8477cd39ddbf2246',
+  'fcea09c4f5210093',
+  '7a6fd17c629423c0',
+  '5342bdbc541a90c1',
+  'ea5ba266fa9b3160',
+  '7c8418fb89b6d127',
+  '63c8bbb95e90bf8a',
+  '4512d08617c70fcc',
+  'd34a6f1f42a1257f',
+  'de1af3cac42b6acc',
+  '800e627e109a4481',
+  '470ee58ed3b4ca9f',
+  '6a1e3914cc02304f',
+  '3932ec4ce6ce1c92',
+  '6cabfbd3759a7faa',
+  '40c874c855c7d8c7',
+  '387f472f7ea78c50',
+  'caadc8ca25c87263',
+  'd8e07fac10d0d607',
+  'ba447a5ba5ad01db',
+  'd07a053588295ef9',
 ]);
 
 // SHA-256 (16-hex prefix) of restricted bare-numeric model token enforced on all
@@ -307,7 +360,13 @@ function verifyMarkdownLinks(mdFullPath, relPath, content) {
     if (!rawTarget || rawTarget.startsWith('#') || /^(https?:|mailto:|data:)/i.test(rawTarget)) {
       continue;
     }
-    const cleanRel = decodeURIComponent(rawTarget.split('#')[0]);
+    const rawPathPart = rawTarget.split('#')[0];
+    let cleanRel = rawPathPart;
+    try {
+      cleanRel = decodeURIComponent(rawPathPart);
+    } catch {
+      cleanRel = rawPathPart;
+    }
     if (!cleanRel) continue;
     const resolved = path.resolve(path.dirname(mdFullPath), cleanRel);
     verifiedDocLinks += 1;
@@ -329,7 +388,9 @@ function walk(dir) {
       continue;
     }
 
-    if (relPath.startsWith(`local_profiles${path.sep}`) && entry.name !== 'README.md') {
+    const normalizedRel = relPath.split(path.sep).join('/');
+
+    if (!SCHEMA_ONLY && normalizedRel.startsWith('local_profiles/') && entry.name !== 'README.md') {
       errors.push(
         `[LOCAL_PROFILE_RESIDUE] ${relPath} exists inside repository directory; store private calibration files outside the public repo.`
       );
@@ -338,12 +399,16 @@ function walk(dir) {
 
     scannedFiles += 1;
     const ext = path.extname(entry.name).toLowerCase();
-    if (ext && BLOCKED_EXT_HASHES.has(hash16(ext))) {
+    if (!SCHEMA_ONLY && ext && BLOCKED_EXT_HASHES.has(hash16(ext))) {
       errors.push(`[FORBIDDEN_EXT] ${relPath} uses prohibited binary/proprietary extension (${ext}).`);
       continue;
     }
 
-    if (SKIP_CONTENT_FILES.has(entry.name)) {
+    if (SKIP_CONTENT_ROOT_FILES.has(normalizedRel)) {
+      continue;
+    }
+
+    if (SCHEMA_ONLY && ext !== '.md') {
       continue;
     }
 
@@ -354,10 +419,11 @@ function walk(dir) {
 
     scannedTextFiles += 1;
     const content = buf.toString('utf8');
-    const normalizedRel = relPath.split(path.sep).join('/');
-    scanTextContent(relPath, content, 'FIREWALL', {
-      isThirdPartyVendorChunk: THIRD_PARTY_VENDOR_CHUNK_RE.test(normalizedRel),
-    });
+    if (!SCHEMA_ONLY) {
+      scanTextContent(relPath, content, 'FIREWALL', {
+        isThirdPartyVendorChunk: THIRD_PARTY_VENDOR_CHUNK_RE.test(normalizedRel),
+      });
+    }
 
     if (ext === '.md') {
       verifyMarkdownLinks(fullPath, relPath, content);
@@ -520,9 +586,14 @@ function auditJsonDirectoryAgainstSchema(dirRel, schemaRel, minCount, extraValid
 
 function auditGitHistory() {
   let logOutput = '';
+  const gitArgs = ['log'];
+  if (GIT_RANGE) {
+    gitArgs.push(GIT_RANGE);
+  }
+  gitArgs.push('--format=%x1e%H%x1f%s%n%b');
   try {
-    logOutput = execFileSync('git', ['log', '--format=%x1e%H%x1f%s%n%b'], {
-      cwd: ROOT,
+    logOutput = execFileSync('git', gitArgs, {
+      cwd: REPO_ROOT,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -563,7 +634,7 @@ const verifiedExamples = auditJsonDirectoryAgainstSchema(
   1
 );
 
-if (CHECK_GIT) {
+if (CHECK_GIT && !SCHEMA_ONLY) {
   auditGitHistory();
 }
 
@@ -573,8 +644,9 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-const distNote = INCLUDE_DIST ? ' (including dist/)' : '';
-const gitNote = CHECK_GIT ? `, ${verifiedGitCommits} git commits audited` : '';
+const modeNote = SCHEMA_ONLY ? ' [schema-only]' : '';
+const distNote = INCLUDE_DIST ? ' (including dist/ & dist-core/)' : '';
+const gitNote = CHECK_GIT && !SCHEMA_ONLY ? `, ${verifiedGitCommits} git commits audited` : '';
 console.log(
-  `✅ OpenJetTwin Hardened Compliance & Schema Audit PASSED (${scannedFiles} files scanned${distNote}, ${scannedTextFiles} UTF-8 files audited, ${verifiedDocLinks} doc links verified, ${verifiedPresets} presets & ${verifiedExamples} example jobs schema-verified${gitNote}, 0 leaks).`
+  `✅ OpenJetTwin Hardened Compliance & Schema Audit${modeNote} PASSED (${scannedFiles} files scanned${distNote}, ${scannedTextFiles} UTF-8 files audited, ${verifiedDocLinks} doc links verified, ${verifiedPresets} presets & ${verifiedExamples} example jobs schema-verified${gitNote}, 0 leaks).`
 );

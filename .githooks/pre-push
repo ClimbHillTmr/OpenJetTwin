@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# OpenJetTwin Tracked Pre-Push IP & Clean-Room Firewall (.githooks/pre-push)
+# Enforces strict public-remote protection with zero plaintext sensitive identifiers:
+# 1. Matches the public GitHub remote URL case-insensitively (excluding the private lab repo).
+# 2. Only allows pushing refs/heads/main -> refs/heads/main.
+# 3. Rejects pushes containing private branch ancestry or restricted private file paths.
+# 4. Exports each pushed commit SHA to a clean temporary directory via `git archive` and
+#    audits that exact committed snapshot plus commit messages with audit_compliance.mjs.
+
+REMOTE_NAME="${1:-}"
+REMOTE_URL="${2:-}"
+
+if [[ -z "$REMOTE_URL" && -n "$REMOTE_NAME" ]]; then
+  REMOTE_URL="$(git remote get-url "$REMOTE_NAME" 2>/dev/null || true)"
+fi
+
+URL_LC="$(printf '%s' "$REMOTE_URL" | tr '[:upper:]' '[:lower:]')"
+
+# Apply strict firewall only when targeting the public OpenJetTwin remote
+if [[ "$URL_LC" != *"climbhilltmr/openjettwin"* || "$URL_LC" == *"openjettwin-lab"* ]]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+ZERO_SHA="0000000000000000000000000000000000000000"
+TMP_DIR=""
+
+cleanup() {
+  if [[ -n "${TMP_DIR:-}" && -d "${TMP_DIR}" ]]; then
+    rm -rf "${TMP_DIR}"
+  fi
+}
+trap cleanup EXIT
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [[ -z "${local_ref:-}" ]]; then
+    continue
+  fi
+
+  # (a) Reject any push not strictly mapping refs/heads/main -> refs/heads/main
+  if [[ "$local_ref" != "refs/heads/main" || "$remote_ref" != "refs/heads/main" || "$local_sha" == "$ZERO_SHA" ]]; then
+    echo "❌ [IP FIREWALL] Blocked push to public remote (${REMOTE_URL}): only refs/heads/main -> refs/heads/main is permitted (attempted ${local_ref} -> ${remote_ref})." >&2
+    exit 1
+  fi
+
+  # (b.1) Reject if any private experimental branch ref is an ancestor of local_sha
+  while IFS= read -r priv_ref; do
+    if [[ -z "$priv_ref" ]]; then
+      continue
+    fi
+    if git merge-base --is-ancestor "$priv_ref" "$local_sha" 2>/dev/null; then
+      echo "❌ [IP FIREWALL] Blocked push: commit ${local_sha:0:10} contains private branch history (${priv_ref})." >&2
+      exit 1
+    fi
+  done < <(git for-each-ref --format='%(refname)' refs/remotes/lab refs/heads/exp)
+
+  # Determine commit range for history & path inspection
+  if [[ "$remote_sha" != "$ZERO_SHA" ]] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    GIT_RANGE="${remote_sha}..${local_sha}"
+  else
+    GIT_RANGE="${local_sha}"
+  fi
+
+  # (b.2) Reject if any commit in range (or target tree) touches restricted private paths
+  if ! {
+    git log --format= --name-only "$GIT_RANGE"
+    git ls-tree -r --name-only "$local_sha"
+  } | node -e '
+    const crypto = require("node:crypto");
+    const fs = require("node:fs");
+    const hash16 = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+    // SHA-256 (16-hex prefix) of private-only file paths (hash-only, zero plaintext)
+    const BLOCKED_PATH_HASHES = new Set([
+      "c0d349de2be39801",
+      "41d95bc5f32a994c",
+      "20fc963746eab16c",
+      "2ff920de770813d2",
+    ]);
+    const lines = fs.readFileSync(0, "utf8").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const seen = new Set();
+    const hits = [];
+    for (const rel of lines) {
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      const norm = rel.replace(/\\/g, "/");
+      const h = hash16(norm);
+      if (BLOCKED_PATH_HASHES.has(h)) {
+        hits.push(`restricted-path-digest:${h}`);
+        continue;
+      }
+      if (norm.startsWith("local_profiles/") && norm !== "local_profiles/README.md") {
+        hits.push(`local-profile-path:${norm}`);
+        continue;
+      }
+      if (/^scripts\/simulate_/.test(norm)) {
+        hits.push(`restricted-script-prefix:${norm}`);
+      }
+    }
+    if (hits.length > 0) {
+      console.error("❌ [IP FIREWALL] Blocked push touching restricted private paths:", hits.join(", "));
+      process.exit(1);
+    }
+  '; then
+    exit 1
+  fi
+
+  # (c) Export exact committed snapshot of local_sha and run hash-only compliance & git-message audit
+  TMP_DIR="$(mktemp -d)"
+  git archive "$local_sha" | tar -x -C "$TMP_DIR"
+
+  echo "🔒 [IP FIREWALL] Auditing committed snapshot ${local_sha:0:10} (${GIT_RANGE}) before public push..."
+  if ! node "${REPO_ROOT}/scripts/audit_compliance.mjs" --root "$TMP_DIR" --check-git --git-range "$GIT_RANGE"; then
+    echo "❌ [IP FIREWALL] Public push blocked by compliance audit on committed snapshot ${local_sha:0:10}." >&2
+    exit 1
+  fi
+
+  rm -rf "$TMP_DIR"
+  TMP_DIR=""
+done
+
+exit 0

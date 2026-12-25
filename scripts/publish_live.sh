@@ -5,8 +5,19 @@ REPO_SLUG="ClimbHillTmr/OpenJetTwin"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 
-echo "🔒 [1/6] 执行 Clean-Room 开源边界与 Zero-NDA 脱敏门禁（含构建后 dist/ 复检）..."
-npm run audit:compliance
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+if [[ "$CURRENT_BRANCH" != "main" ]]; then
+  echo "❌ 拒绝发布：当前分支为 '${CURRENT_BRANCH}'，必须切换至 'main' 后再执行公开发布。" >&2
+  exit 1
+fi
+
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "❌ 拒绝发布：工作区存在未提交或未跟踪改动，请先清理或提交后再发布。" >&2
+  exit 1
+fi
+
+echo "🔒 [1/6] 执行 Clean-Room 开源边界与 Zero-NDA 脱敏门禁（含提交历史与构建后 dist/ 复检）..."
+node scripts/audit_compliance.mjs --check-git
 npm test
 npm run build
 node scripts/audit_compliance.mjs --include-dist
